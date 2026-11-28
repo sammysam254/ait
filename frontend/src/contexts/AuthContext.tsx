@@ -21,6 +21,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const fetchCurrentUser = async () => {
     try {
       const data = await ApiService.getMe();
+      const isRootHost = (
+        window.location.hostname === 'vertext.online' ||
+        window.location.hostname === 'www.vertext.online' ||
+        window.location.hostname === 'vertextstreams.netlify.app'
+      );
+      const isSuperAdmin = data.user?.role === 'admin' || data.user?.email?.toLowerCase() === 'sammyseth260@gmail.com';
+      if (isRootHost && !isSuperAdmin) {
+        // Never auto-restore customer sessions or redirect on root domain before credentials are entered
+        localStorage.removeItem('vtx_token');
+        localStorage.removeItem('vtx_user');
+        setUser(null);
+        return;
+      }
       setUser(data.user);
     } catch (err) {
       localStorage.removeItem('vtx_token');
