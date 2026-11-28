@@ -16,16 +16,44 @@ process.on('unhandledRejection', (reason) => {
   console.error('[Agent unhandledRejection]', reason ? (reason.message || reason) : 'unknown');
 });
 
-// Single instance lock to prevent duplicate scrcpy capture processes
+// Single instance lock with clean handoff when a new customer script is launched
 const LOCK_PORT = 47155;
-const lockServer = net.createServer();
-lockServer.once('error', (err) => {
-  if (err.code === 'EADDRINUSE') {
-    console.warn('[Agent] ⚠️ Another instance of Vertex Host Agent is already running on this machine (Lock port 47155 in use). Terminating duplicate.');
-    process.exit(0);
-  }
+const lockServer = net.createServer((sock) => {
+  sock.on('data', (data) => {
+    if (data.toString().includes('REPLACE')) {
+      console.log('[Agent] 🔄 New setup script launched on this host. Handing off control and exiting old instance...');
+      try {
+        for (const s of activeStreams.values()) {
+          try { s.stop(); } catch (e) {}
+        }
+      } catch (e) {}
+      try { if (ws) ws.close(); } catch (e) {}
+      try { lockServer.close(); } catch (e) {}
+      setTimeout(() => process.exit(0), 150);
+    }
+  });
 });
-lockServer.listen(LOCK_PORT, '127.0.0.1');
+
+function acquireInstanceLock(retries = 5) {
+  lockServer.once('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      if (retries > 0) {
+        console.log('[Agent] 🔄 Replacing previous agent instance on this host...');
+        const client = net.createConnection({ port: LOCK_PORT, host: '127.0.0.1' }, () => {
+          client.write('REPLACE\n');
+          client.end();
+        });
+        client.on('error', () => {});
+        setTimeout(() => acquireInstanceLock(retries - 1), 400);
+      } else {
+        console.warn('[Agent] ⚠️ Another instance of Vertex Host Agent could not be replaced (port 47155 in use).');
+        process.exit(0);
+      }
+    }
+  });
+  lockServer.listen(LOCK_PORT, '127.0.0.1');
+}
+acquireInstanceLock();
 
 // Prefer high-performance native ws engine with true RFC 6455 transport pings
 let WsClient = null;
@@ -1735,6 +1763,12 @@ async function discoverAndSync() {
             }
           }
         }
+      } else if (resp.status === 403) {
+        console.error('[Agent] ⛔ This Windows Agent has been REVOKED. Stopping all device streams and exiting...');
+        for (const s of activeStreams.values()) { try { s.stop(); } catch (e) {} }
+        try { if (ws) ws.close(); } catch (e) {}
+        try { lockServer.close(); } catch (e) {}
+        process.exit(0);
       } else {
         console.warn(`[Sync] Sync warning: HTTP ${resp.status}`);
       }
@@ -1748,11 +1782,18 @@ async function discoverAndSync() {
 async function sendHeartbeat() {
   if (!config.agentId) return;
   try {
-    await fetch(`${config.backendUrl}/api/agents/${config.agentId}/heartbeat`, {
+    const resp = await fetch(`${config.backendUrl}/api/agents/${config.agentId}/heartbeat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ organizationId: config.organizationId }),
     });
+    if (resp.status === 403) {
+      console.error('[Agent] ⛔ Agent access revoked by administrator. Stopping streams and exiting...');
+      for (const s of activeStreams.values()) { try { s.stop(); } catch (e) {} }
+      try { if (ws) ws.close(); } catch (e) {}
+      try { lockServer.close(); } catch (e) {}
+      process.exit(0);
+    }
   } catch (e) {}
 }
 

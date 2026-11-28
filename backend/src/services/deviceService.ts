@@ -231,6 +231,27 @@ export class DeviceService {
     const detectedSerials = new Set(detectedDevices.map(d => d.adbSerial));
 
     for (const d of detectedDevices) {
+      // Remove this physical device from any previous customer/organization if it was re-enrolled under a new customer
+      const staleDeviceIds = new Set<string>();
+      for (const [devId, dev] of Array.from(inMemoryDb.devices.entries())) {
+        if (dev.adb_serial === d.adbSerial && dev.organization_id !== organizationId) {
+          staleDeviceIds.add(devId);
+          inMemoryDb.devices.delete(devId);
+        }
+      }
+      if (staleDeviceIds.size > 0) {
+        for (const [assignId, assign] of Array.from(inMemoryDb.deviceAssignments.entries())) {
+          if (staleDeviceIds.has(assign.device_id)) {
+            inMemoryDb.deviceAssignments.delete(assignId);
+          }
+        }
+        for (const [shareId, share] of Array.from(inMemoryDb.deviceShares.entries())) {
+          if (staleDeviceIds.has(share.device_id)) {
+            inMemoryDb.deviceShares.delete(shareId);
+          }
+        }
+      }
+
       // Find existing device by organizationId and adbSerial (stable across agent restarts)
       let existing: Device | undefined;
       for (const dev of inMemoryDb.devices.values()) {

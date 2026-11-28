@@ -182,7 +182,9 @@ export class EnrollmentService {
   }
 
   /**
-   * Revoke an agent by customer owner or platform admin
+   * Revoke an agent by customer owner or platform admin.
+   * Deletes all devices, shares, and worker assignments associated with this agent
+   * so the host computer and its phones can be cleanly claimed by another customer.
    */
   static revokeAgent(agentId: string, organizationId: string, performedByUserId: string, isAdmin = false): boolean {
     const agent = inMemoryDb.agents.get(agentId);
@@ -195,11 +197,29 @@ export class EnrollmentService {
     agent.status = 'revoked';
     agent.updated_at = new Date().toISOString();
 
-    // Mark all devices connected to this agent as offline immediately
-    for (const dev of inMemoryDb.devices.values()) {
+    // Collect and delete all devices belonging to this revoked agent
+    const deletedDeviceIds = new Set<string>();
+    const deletedIdentifiers: string[] = [];
+    for (const [devId, dev] of Array.from(inMemoryDb.devices.entries())) {
       if (dev.agent_id === agentId) {
-        dev.status = 'offline';
-        dev.updated_at = new Date().toISOString();
+        deletedDeviceIds.add(devId);
+        deletedIdentifiers.push(devId);
+        if (dev.adb_serial) deletedIdentifiers.push(dev.adb_serial);
+        inMemoryDb.devices.delete(devId);
+      }
+    }
+
+    // Delete worker assignments for those devices
+    for (const [assignId, assign] of Array.from(inMemoryDb.deviceAssignments.entries())) {
+      if (deletedDeviceIds.has(assign.device_id)) {
+        inMemoryDb.deviceAssignments.delete(assignId);
+      }
+    }
+
+    // Delete shares for those devices
+    for (const [shareId, share] of Array.from(inMemoryDb.deviceShares.entries())) {
+      if (deletedDeviceIds.has(share.device_id)) {
+        inMemoryDb.deviceShares.delete(shareId);
       }
     }
 
@@ -211,9 +231,11 @@ export class EnrollmentService {
       action: 'AGENT_REVOKED',
       resource_type: 'agent',
       resource_id: agent.id,
-      details: { computerName: agent.computer_name },
+      details: { computerName: agent.computer_name, deletedDevicesCount: deletedDeviceIds.size },
       created_at: new Date().toISOString(),
     });
+
+    inMemoryDb.save();
 
     return true;
   }
