@@ -862,8 +862,32 @@ function getBackendPool() {
   return pool.length > 0 ? pool : ['https://api.vertext.online'];
 }
 
+async function discoverCloudflarePool(pool) {
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2500);
+    const r = await fetch('https://cloudflare-dns.com/dns-query?name=pool.vertext.online&type=TXT', {
+      headers: { accept: 'application/dns-json' },
+      signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    if (!r.ok) return;
+    const json = await r.json();
+    for (const ans of json?.Answer || []) {
+      const raw = String(ans.data || '').replace(/^"|"$/g, '');
+      for (const entry of raw.split(',')) {
+        const clean = entry.trim().replace(/\/+$/, '');
+        if (clean.startsWith('https://') && !pool.includes(clean)) {
+          pool.push(clean);
+        }
+      }
+    }
+  } catch (e) {}
+}
+
 async function failoverToHealthyBackend() {
   const pool = getBackendPool();
+  await discoverCloudflarePool(pool);
   if (pool.length <= 1) return false;
   const current = (config.backendUrl || '').replace(/\/+$/, '');
   for (const candidate of pool) {

@@ -7,6 +7,7 @@ const API_SERVERS: string[] = (
     : [PRIMARY_API.replace(/\/+$/, '')]
 );
 let activeServerIndex = 0;
+let poolDiscovered = false;
 
 export class ApiService {
   static getActiveApiBase(): string {
@@ -21,7 +22,36 @@ export class ApiService {
     }
   }
 
+  private static async discoverCloudflarePool(): Promise<void> {
+    if (poolDiscovered) return;
+    poolDiscovered = true;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 2500);
+      const r = await fetch('https://cloudflare-dns.com/dns-query?name=pool.vertext.online&type=TXT', {
+        headers: { accept: 'application/dns-json' },
+        signal: ctrl.signal,
+      });
+      clearTimeout(t);
+      if (!r.ok) return;
+      const json = await r.json();
+      for (const ans of json?.Answer || []) {
+        const raw = String(ans.data || '').replace(/^"|"$/g, '');
+        for (const entry of raw.split(',')) {
+          const clean = entry.trim().replace(/\/+$/, '');
+          if (clean.startsWith('https://')) {
+            const apiUrl = clean.endsWith('/api') ? clean : `${clean}/api`;
+            if (!API_SERVERS.includes(apiUrl)) {
+              API_SERVERS.push(apiUrl);
+            }
+          }
+        }
+      }
+    } catch {}
+  }
+
   private static async failoverToHealthyServer(): Promise<boolean> {
+    await this.discoverCloudflarePool();
     if (API_SERVERS.length <= 1) return false;
     for (let i = 0; i < API_SERVERS.length; i++) {
       if (i === activeServerIndex) continue;
