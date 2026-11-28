@@ -1,8 +1,46 @@
 import { supabase } from './supabase';
 
-const API_BASE = import.meta.env.VITE_API_URL || 'https://api.vertext.online/api';
+const PRIMARY_API = import.meta.env.VITE_API_URL || 'https://api.vertext.online/api';
+const API_SERVERS: string[] = (
+  import.meta.env.VITE_API_URLS
+    ? String(import.meta.env.VITE_API_URLS).split(',').map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean)
+    : [PRIMARY_API.replace(/\/+$/, '')]
+);
+let activeServerIndex = 0;
 
 export class ApiService {
+  static getActiveApiBase(): string {
+    return API_SERVERS[activeServerIndex] || PRIMARY_API;
+  }
+
+  static getActiveWsHost(): string {
+    try {
+      return new URL(this.getActiveApiBase()).host;
+    } catch {
+      return import.meta.env.VITE_WS_HOST || 'api.vertext.online';
+    }
+  }
+
+  private static async failoverToHealthyServer(): Promise<boolean> {
+    if (API_SERVERS.length <= 1) return false;
+    for (let i = 0; i < API_SERVERS.length; i++) {
+      if (i === activeServerIndex) continue;
+      const healthUrl = API_SERVERS[i].replace(/\/api$/, '') + '/health';
+      try {
+        const ctrl = new AbortController();
+        const t = setTimeout(() => ctrl.abort(), 3000);
+        const r = await fetch(healthUrl, { signal: ctrl.signal });
+        clearTimeout(t);
+        if (r.ok) {
+          console.warn(`[Failover] Switching API server from ${API_SERVERS[activeServerIndex]} to ${API_SERVERS[i]}`);
+          activeServerIndex = i;
+          return true;
+        }
+      } catch {}
+    }
+    return false;
+  }
+
   private static getToken(): string | null {
     return localStorage.getItem('vtx_token');
   }
@@ -26,7 +64,7 @@ export class ApiService {
     return this.getToken();
   }
 
-  private static async request<T>(endpoint: string, options: RequestInit = {}, retried = false): Promise<T> {
+  private static async request<T>(endpoint: string, options: RequestInit = {}, retried = false, failedOver = false): Promise<T> {
     const token = await this.getFreshToken(false);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
@@ -42,15 +80,22 @@ export class ApiService {
     }
 
     try {
-      const res = await fetch(`${API_BASE}${endpoint}`, {
+      const res = await fetch(`${this.getActiveApiBase()}${endpoint}`, {
         ...options,
         headers,
       });
 
+      if (res.status >= 502 && res.status <= 504 && !failedOver) {
+        const switched = await this.failoverToHealthyServer();
+        if (switched) {
+          return this.request<T>(endpoint, options, retried, true);
+        }
+      }
+
       if (res.status === 401 && !retried) {
         const refreshedToken = await this.getFreshToken(true);
         if (refreshedToken && refreshedToken !== token) {
-          return this.request<T>(endpoint, options, true);
+          return this.request<T>(endpoint, options, true, failedOver);
         }
       }
 
@@ -62,7 +107,13 @@ export class ApiService {
 
       return data as T;
     } catch (err: any) {
-      // If endpoint is unreachable or returns 502 (backend not running yet)
+      // Automatic failover if active backend server is unreachable
+      if (!failedOver && (err?.name === 'TypeError' || /Failed to fetch|NetworkError|502|503|504/i.test(err?.message || ''))) {
+        const switched = await this.failoverToHealthyServer();
+        if (switched) {
+          return this.request<T>(endpoint, options, retried, true);
+        }
+      }
       throw err;
     }
   }
@@ -421,7 +472,7 @@ export class ApiService {
 
   static getDownloadScriptUrl(): string {
     const token = this.getToken();
-    return `${API_BASE}/enrollment/download-script?token=${encodeURIComponent(token || '')}`;
+    return `${this.getActiveApiBase()}/enrollment/download-script?token=${encodeURIComponent(token || '')}`;
   }
 
   static async downloadSetupScript(): Promise<void> {

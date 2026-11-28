@@ -811,6 +811,7 @@ let serialToDeviceIds = new Map(); // serial -> Set<deviceId>
 let serialToActiveDeviceId = new Map(); // serial -> active streaming deviceId
 let activeStreams = new Map();     // serial -> { stop, serial }
 let cachedKeyframes = new Map();   // serial -> Buffer
+const streamingToCloud = new Set(); // serials with >= 1 active viewer (0 viewers = 0 cloud bandwidth)
 
 // Dedicated per-device port allocation
 // Each phone gets its own deterministic, conflict-free local TCP ports for scrcpy and audio
@@ -844,14 +845,57 @@ let lastActivityTime = Date.now();
 let pingInterval = null;
 let watchdogTimer = null;
 let reconnectTimer = null;
+let consecutiveWsFailures = 0;
+let consecutiveHeartbeatFailures = 0;
+
+function getBackendPool() {
+  const pool = [];
+  if (Array.isArray(config.backendUrls)) {
+    for (const u of config.backendUrls) {
+      if (u && typeof u === 'string') pool.push(u.replace(/\/+$/, ''));
+    }
+  }
+  if (config.backendUrl) {
+    const primary = config.backendUrl.replace(/\/+$/, '');
+    if (!pool.includes(primary)) pool.unshift(primary);
+  }
+  return pool.length > 0 ? pool : ['https://api.vertext.online'];
+}
+
+async function failoverToHealthyBackend() {
+  const pool = getBackendPool();
+  if (pool.length <= 1) return false;
+  const current = (config.backendUrl || '').replace(/\/+$/, '');
+  for (const candidate of pool) {
+    if (candidate === current) continue;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 3000);
+      const r = await fetch(`${candidate}/health`, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        console.warn(`[Failover] 🔄 Primary server (${current}) unreachable. Switching to healthy server: ${candidate}`);
+        config.backendUrl = candidate;
+        consecutiveWsFailures = 0;
+        consecutiveHeartbeatFailures = 0;
+        return true;
+      }
+    } catch (e) {}
+  }
+  return false;
+}
 
 function scheduleReconnect() {
   if (isReconnecting) return;
   isReconnecting = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
   console.log('[StreamBridge] ⚡ Immediate auto-recovery initiated. Reconnecting in 500ms...');
-  reconnectTimer = setTimeout(() => {
+  reconnectTimer = setTimeout(async () => {
     isReconnecting = false;
+    consecutiveWsFailures++;
+    if (consecutiveWsFailures >= 3) {
+      await failoverToHealthyBackend();
+    }
     connectWebSocket();
   }, 500);
 }
@@ -879,6 +923,7 @@ function connectWebSocket() {
     ws.onopen = () => {
       console.log('[StreamBridge] 🟢 Connected to Cloud Signaling Gateway successfully.');
       isReconnecting = false;
+      consecutiveWsFailures = 0;
       lastActivityTime = Date.now();
       try { ws._socket?.setNoDelay?.(true); } catch (e) {}
 
@@ -967,8 +1012,9 @@ async function handleMessage(msg) {
     case 'request-stream': {
       const { deviceId, serial } = msg;
       const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
-      console.log(`[StreamBridge] 📺 Received stream request for device: ${deviceId} (${targetSerial})`);
+      console.log(`[StreamBridge] 📺 Viewer active — starting cloud relay for: ${deviceId} (${targetSerial})`);
       if (targetSerial) {
+        streamingToCloud.add(targetSerial);
         if (deviceId) {
           serialToActiveDeviceId.set(targetSerial, deviceId);
           deviceIdToSerial.set(deviceId, targetSerial);
@@ -978,6 +1024,7 @@ async function handleMessage(msg) {
           const targetDevId = serialToActiveDeviceId.get(targetSerial) || deviceId;
           try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), cached])); } catch (e) {}
         }
+        safeRequestKeyframe(targetSerial);
         startStream(deviceId, targetSerial);
       }
       break;
@@ -988,6 +1035,7 @@ async function handleMessage(msg) {
       const { deviceId, serial } = msg;
       const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
       if (targetSerial) {
+        streamingToCloud.add(targetSerial);
         const cached = cachedKeyframes.get(targetSerial);
         if (cached && ws && ws.readyState === 1) {
           const targetDevId = serialToActiveDeviceId.get(targetSerial) || deviceId;
@@ -1001,8 +1049,12 @@ async function handleMessage(msg) {
     }
 
     case 'idle-stream': {
-      const { deviceId } = msg;
-      console.log(`[StreamBridge] ⏸️ Received idle-stream request for device: ${deviceId}`);
+      const { deviceId, serial } = msg;
+      const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
+      if (targetSerial) {
+        streamingToCloud.delete(targetSerial);
+        console.log(`[StreamBridge] ⏸️ 0 viewers — paused cloud upload (local scrcpy warm) for: ${targetSerial}`);
+      }
       break;
     }
 
@@ -1320,7 +1372,7 @@ function startStream(deviceId, targetSerial) {
             const fullKeyframe = cachedConfig ? Buffer.concat([cachedConfig, packetData]) : packetData;
             cachedKeyframes.set(serial, fullKeyframe);
             if (deviceId) cachedKeyframes.set(deviceId, fullKeyframe);
-            if (ws && ws.readyState === 1) {
+            if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
               const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
               if (targetDevId) {
                 try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), fullKeyframe])); } catch (e) {}
@@ -1328,7 +1380,7 @@ function startStream(deviceId, targetSerial) {
             }
             framesSent++;
           } else {
-            if (ws && ws.readyState === 1) {
+            if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
               // 1MB buffer ceiling: smoothly handles high-res bursts without stalling
               if (ws.bufferedAmount <= 1024 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
@@ -1366,7 +1418,7 @@ function startStream(deviceId, targetSerial) {
 
     function flushAudio() {
       if (audioBatch.length === 0) return;
-      if (ws && ws.readyState === 1 && ws.bufferedAmount <= 256 * 1024) {
+      if (streamingToCloud.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 256 * 1024) {
         const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
         if (targetDevId) {
           try {
@@ -1778,7 +1830,7 @@ async function discoverAndSync() {
   }
 }
 
-// Periodic heartbeat
+// Periodic heartbeat with automatic multi-server failover
 async function sendHeartbeat() {
   if (!config.agentId) return;
   try {
@@ -1794,7 +1846,21 @@ async function sendHeartbeat() {
       try { lockServer.close(); } catch (e) {}
       process.exit(0);
     }
-  } catch (e) {}
+    if (resp.ok) {
+      consecutiveHeartbeatFailures = 0;
+    } else if (resp.status >= 502) {
+      consecutiveHeartbeatFailures++;
+    }
+  } catch (e) {
+    consecutiveHeartbeatFailures++;
+  }
+  if (consecutiveHeartbeatFailures >= 3) {
+    const switched = await failoverToHealthyBackend();
+    if (switched) {
+      try { if (ws) ws.close(); } catch (e) {}
+      connectWebSocket();
+    }
+  }
 }
 
 // Start agent

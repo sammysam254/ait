@@ -174,7 +174,7 @@ function parseH264SPS(bytes: Uint8Array): { width: number; height: number } | nu
     if (width > 0 && height > 0 && width <= 4096 && height <= 4096) {
       return { width, height };
     }
-  } catch (e) {}
+  } catch (e) { }
   return null;
 }
 
@@ -350,14 +350,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             };
             scriptNode.connect(ctx.destination);
             scriptProcessorRef.current = scriptNode;
-          } catch (scriptErr) {}
+          } catch (scriptErr) { }
         }
       }
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         await audioCtxRef.current.resume();
       }
       setIsMuted(false);
-    } catch (e) {}
+    } catch (e) { }
   };
 
   useEffect(() => {
@@ -377,11 +377,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const onVisibilityChange = () => {
       if (document.hidden) {
         if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
-          audioCtxRef.current.suspend().catch(() => {});
+          audioCtxRef.current.suspend().catch(() => { });
         }
       } else {
         if (!isMuted && audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
-          audioCtxRef.current.resume().catch(() => {});
+          audioCtxRef.current.resume().catch(() => { });
         }
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           const currentDeviceId = activeDeviceIdRef.current || id;
@@ -396,7 +396,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const stopAudio = () => {
     setIsMuted(true);
     if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
-      audioCtxRef.current.suspend().catch(() => {});
+      audioCtxRef.current.suspend().catch(() => { });
     }
   };
 
@@ -460,7 +460,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         }
         rb.writeIdx = (rb.writeIdx + frameCount) & mask;
       }
-    } catch (e) {}
+    } catch (e) { }
   };
 
   // Touch tracking for gestures/drag
@@ -510,23 +510,23 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           wsRef.current.onclose = null;
           wsRef.current.onerror = null;
           wsRef.current.close();
-        } catch (e) {}
+        } catch (e) { }
         wsRef.current = null;
       }
       if (jmuxerRef.current) {
-        try { jmuxerRef.current.destroy(); } catch (e) {}
+        try { jmuxerRef.current.destroy(); } catch (e) { }
         jmuxerRef.current = null;
       }
       if (workletRef.current) {
-        try { workletRef.current.disconnect(); } catch (e) {}
+        try { workletRef.current.disconnect(); } catch (e) { }
         workletRef.current = null;
       }
       if (scriptProcessorRef.current) {
-        try { scriptProcessorRef.current.disconnect(); } catch (e) {}
+        try { scriptProcessorRef.current.disconnect(); } catch (e) { }
         scriptProcessorRef.current = null;
       }
       if (audioCtxRef.current) {
-        try { audioCtxRef.current.close(); } catch (e) {}
+        try { audioCtxRef.current.close(); } catch (e) { }
         audioCtxRef.current = null;
       }
     };
@@ -573,14 +573,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         wsRef.current.onclose = null;
         wsRef.current.onerror = null;
         wsRef.current.close();
-      } catch (e) {}
+      } catch (e) { }
       wsRef.current = null;
     }
 
     const currentDeviceId = activeDeviceIdRef.current || id || shareDeviceId;
     const token = serverToken || (isPublicShare ? shareSessionToken : localStorage.getItem('vtx_token'));
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost = import.meta.env.VITE_WS_HOST || 'api.vertext.online';
+    const wsHost = ApiService.getActiveWsHost();
     const wsUrl = serverWsUrl || `${wsProto}//${wsHost}/ws?token=${encodeURIComponent(token || '')}&deviceId=${currentDeviceId}`;
 
     setStatus((prev) => (prev === 'connected' ? 'connected' : 'connecting'));
@@ -590,7 +590,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       videoRef.current.muted = true;
       videoRef.current.defaultMuted = true;
       if (jmuxerRef.current) {
-        try { jmuxerRef.current.destroy(); } catch (e) {}
+        try { jmuxerRef.current.destroy(); } catch (e) { }
       }
       try {
         jmuxerRef.current = new JMuxer({
@@ -626,7 +626,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
-          try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
+          try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
         }
       }, 15000);
 
@@ -637,10 +637,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           const now = performance.now();
           if (now - lastFrameTimeRef.current > 1200) {
             if (videoRef.current && videoRef.current.paused) {
-              videoRef.current.play().catch(() => {});
+              videoRef.current.play().catch(() => { });
             }
             const reqId = activeDeviceIdRef.current || id;
-            try { ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId })); } catch (e) {}
+            try { ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId })); } catch (e) { }
           }
         }
       }, 1200);
@@ -662,7 +662,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             setStatus('error');
             setErrorMessage(msg.message || 'ACCESS UNAVAILABLE\n\nThis device access link has been revoked.\nThe device owner generated a new sharing link.\nPlease request the updated link from the device owner.');
             if (wsRef.current) {
-              try { wsRef.current.close(4003, 'Share revoked'); } catch (e) {}
+              try { wsRef.current.close(4003, 'Share revoked'); } catch (e) { }
             }
             return;
           } else if (msg.type === 'connection-established') {
@@ -700,7 +700,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               }, 1000);
             }
           }
-        } catch (e) {}
+        } catch (e) { }
       } else if (event.data instanceof ArrayBuffer) {
         let bytes = new Uint8Array(event.data);
         lastFrameTimeRef.current = performance.now();
@@ -774,7 +774,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 } else if (typeof jmuxerRef.current.clearBuffer === 'function') {
                   jmuxerRef.current.clearBuffer();
                 }
-              } catch (err) {}
+              } catch (err) { }
             }
           }
         }
@@ -786,7 +786,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             });
 
             if (videoRef.current && videoRef.current.paused) {
-              videoRef.current.play().catch(() => {});
+              videoRef.current.play().catch(() => { });
             }
 
             // Zero-Lag Real-Time Live-Edge Snapping: Guarantees smooth, lag-free playback
@@ -811,7 +811,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 // If severe drift accumulates (> 0.6s, e.g. from tab switch or mobile freeze), purge buffer and resync
                 if (drift > 0.6) {
                   if (jmuxerRef.current && typeof jmuxerRef.current.clearBuffer === 'function') {
-                    try { jmuxerRef.current.clearBuffer(); } catch (e) {}
+                    try { jmuxerRef.current.clearBuffer(); } catch (e) { }
                   }
                   videoRef.current.currentTime = liveEdge;
                   if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
@@ -922,7 +922,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const refreshStream = () => {
     if (jmuxerRef.current) {
-      try { jmuxerRef.current.destroy(); } catch (e) {}
+      try { jmuxerRef.current.destroy(); } catch (e) { }
       jmuxerRef.current = null;
     }
     if (videoRef.current) {
@@ -941,9 +941,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         if (typeof jmuxerRef.current.stopInterval === 'function') {
           jmuxerRef.current.stopInterval();
         }
-      } catch (err) {}
+      } catch (err) { }
       videoRef.current.currentTime = 0;
-      videoRef.current.play().catch(() => {});
+      videoRef.current.play().catch(() => { });
     }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const currentDeviceId = activeDeviceIdRef.current || id;
@@ -971,7 +971,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         micMediaStreamRef.current = null;
       }
       if (micAudioCtxRef.current) {
-        try { micAudioCtxRef.current.close(); } catch (e) {}
+        try { micAudioCtxRef.current.close(); } catch (e) { }
         micAudioCtxRef.current = null;
       }
       setIsMicTransmitting(false);
@@ -1076,7 +1076,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       webcamStreamRef.current = stream;
       if (webcamVideoRef.current) {
         webcamVideoRef.current.srcObject = stream;
-        webcamVideoRef.current.play().catch(() => {});
+        webcamVideoRef.current.play().catch(() => { });
       }
     } catch (err: any) {
       console.error('[Webcam] Failed accessing webcam:', err.message);
@@ -1144,7 +1144,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             jmuxerRef.current.clearBuffer();
           }
         }
-      } catch (e) {}
+      } catch (e) { }
     }, 3000);
     return () => clearInterval(pruneTimer);
   }, []);
@@ -1169,7 +1169,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-    } catch (err) {}
+    } catch (err) { }
 
     const now = performance.now();
     pointerDownPosRef.current = {
@@ -1233,7 +1233,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     try {
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    } catch (err) {}
+    } catch (err) { }
 
     const coords = getDeviceCoords(e.clientX, e.clientY);
     const endPos = coords || pendingMoveRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
@@ -1405,11 +1405,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             <h2 className="text-sm md:text-base font-bold text-white flex items-center gap-2">
               <span className="truncate max-w-[140px] md:max-w-none">{device?.device_name || 'Android Device'}</span>
               <span
-                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${
-                  status === 'connected'
-                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                    : 'bg-red-500/10 text-red-400 border-red-500/30'
-                }`}
+                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${status === 'connected'
+                  ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                  : 'bg-red-500/10 text-red-400 border-red-500/30'
+                  }`}
               >
                 {status}
               </span>
@@ -1442,9 +1441,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               <button
                 key={q}
                 onClick={() => setQuality(q)}
-                className={`px-2 py-0.5 rounded uppercase text-[10px] font-semibold transition ${
-                  quality === q ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-gray-200'
-                }`}
+                className={`px-2 py-0.5 rounded uppercase text-[10px] font-semibold transition ${quality === q ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-gray-200'
+                  }`}
               >
                 {q}
               </button>
@@ -1453,11 +1451,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
           <button
             onClick={toggleAudio}
-            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${
-              !isMuted
-                ? 'bg-blue-600/30 text-blue-400 border border-blue-500/40 shadow-lg shadow-blue-500/20'
-                : 'bg-gray-800 text-gray-400 hover:text-gray-200 border border-gray-700'
-            }`}
+            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${!isMuted
+              ? 'bg-blue-600/30 text-blue-400 border border-blue-500/40 shadow-lg shadow-blue-500/20'
+              : 'bg-gray-800 text-gray-400 hover:text-gray-200 border border-gray-700'
+              }`}
             title={isMuted ? 'Click to Enable Audio' : 'Click to Mute Audio'}
           >
             {!isMuted ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
@@ -1467,11 +1464,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           <button
             onClick={() => setShowKeyboardInput(!showKeyboardInput)}
             disabled={!canControl}
-            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${
-              showKeyboardInput
-                ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
-                : 'bg-gray-800 text-gray-300 hover:text-white border border-gray-700'
-            }`}
+            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${showKeyboardInput
+              ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
+              : 'bg-gray-800 text-gray-300 hover:text-white border border-gray-700'
+              }`}
             title="Type or paste text directly into remote device"
           >
             <Keyboard className="h-3.5 w-3.5" />
@@ -1535,10 +1531,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             aspectRatio: (streamDimensions?.width && streamDimensions?.height)
               ? `${streamDimensions.width} / ${streamDimensions.height}`
               : (videoRef.current?.videoWidth && videoRef.current?.videoHeight)
-              ? `${videoRef.current.videoWidth} / ${videoRef.current.videoHeight}`
-              : (device?.screen_width && device?.screen_height)
-              ? `${device.screen_width} / ${device.screen_height}`
-              : '9 / 19.5',
+                ? `${videoRef.current.videoWidth} / ${videoRef.current.videoHeight}`
+                : (device?.screen_width && device?.screen_height)
+                  ? `${device.screen_width} / ${device.screen_height}`
+                  : '9 / 19.5',
             touchAction: 'none',
           }}
           className="relative max-h-[calc(100dvh-70px)] md:max-h-[calc(100vh-140px)] w-auto max-w-full rounded-lg md:rounded-3xl bg-black border border-gray-800/80 md:border-4 md:border-gray-800 shadow-2xl overflow-hidden flex items-center justify-center transition-all duration-200"
@@ -1677,9 +1673,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
         {/* Side Controls Toolbar: Always docked on desktop, toggleable slide-in on mobile */}
         <div
-          className={`${
-            showSideControls ? 'flex' : 'hidden md:flex'
-          } absolute right-1 sm:right-3 md:relative md:right-0 md:ml-4 z-30 flex flex-col items-center gap-1.5 md:gap-2 p-1.5 md:p-2 bg-gray-900/95 backdrop-blur-md rounded-2xl border border-gray-800/80 shadow-2xl animate-in fade-in slide-in-from-right duration-150`}
+          className={`${showSideControls ? 'flex' : 'hidden md:flex'
+            } absolute right-1 sm:right-3 md:relative md:right-0 md:ml-4 z-30 flex flex-col items-center gap-1.5 md:gap-2 p-1.5 md:p-2 bg-gray-900/95 backdrop-blur-md rounded-2xl border border-gray-800/80 shadow-2xl animate-in fade-in slide-in-from-right duration-150`}
         >
           {/* Power: Wake / Sleep Screen */}
           <button
@@ -1766,11 +1761,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           <button
             onClick={toggleMicTransmission}
             disabled={!canControl}
-            className={`p-2 md:p-2.5 rounded-xl transition active:scale-90 relative ${
-              isMicTransmitting
-                ? 'bg-emerald-500/30 text-emerald-300 ring-2 ring-emerald-500/50 shadow-lg shadow-emerald-500/20'
-                : 'hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300'
-            }`}
+            className={`p-2 md:p-2.5 rounded-xl transition active:scale-90 relative ${isMicTransmitting
+              ? 'bg-emerald-500/30 text-emerald-300 ring-2 ring-emerald-500/50 shadow-lg shadow-emerald-500/20'
+              : 'hover:bg-emerald-500/20 text-emerald-400 hover:text-emerald-300'
+              }`}
             title={isMicTransmitting ? 'Transmitting PC Mic (Click to Stop)' : 'Transmit PC Mic to Phone (WhatsApp Voice & Surveys)'}
           >
             {isMicTransmitting ? (
@@ -1803,11 +1797,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           <button
             onClick={showOpticalVideoModal ? stopWebcamOpticalFeed : startWebcamOpticalFeed}
             disabled={!canControl}
-            className={`p-2 md:p-2.5 rounded-xl transition active:scale-90 ${
-              showOpticalVideoModal
-                ? 'bg-purple-500/30 text-purple-300 ring-2 ring-purple-500/50 shadow-lg shadow-purple-500/20'
-                : 'hover:bg-purple-500/20 text-purple-400 hover:text-purple-300'
-            }`}
+            className={`p-2 md:p-2.5 rounded-xl transition active:scale-90 ${showOpticalVideoModal
+              ? 'bg-purple-500/30 text-purple-300 ring-2 ring-purple-500/50 shadow-lg shadow-purple-500/20'
+              : 'hover:bg-purple-500/20 text-purple-400 hover:text-purple-300'
+              }`}
             title="Live Face Optical Stream (WhatsApp Video Calls & Liveness)"
           >
             <Video className="h-4 w-4 md:h-5 md:w-5" />
@@ -1878,13 +1871,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               {/* Status / Feedback message */}
               {cameraInjectStatus !== 'idle' && (
                 <div
-                  className={`p-3 rounded-xl text-xs font-medium flex items-center space-x-2 ${
-                    cameraInjectStatus === 'uploading'
-                      ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
-                      : cameraInjectStatus === 'success'
+                  className={`p-3 rounded-xl text-xs font-medium flex items-center space-x-2 ${cameraInjectStatus === 'uploading'
+                    ? 'bg-blue-500/20 text-blue-300 border border-blue-500/30'
+                    : cameraInjectStatus === 'success'
                       ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                       : 'bg-red-500/20 text-red-300 border border-red-500/30'
-                  }`}
+                    }`}
                 >
                   {cameraInjectStatus === 'success' ? (
                     <Check className="h-4 w-4 text-emerald-400 shrink-0" />

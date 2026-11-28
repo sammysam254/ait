@@ -634,9 +634,14 @@ export class SignalingServer {
       // SECURITY: Do not log viewer disconnections
       // console.log(`[SignalingServer] Viewer left device ${deviceId}`);
       room.viewers.delete(session);
-      if (room.viewers.size === 0 && room.agent && room.agent.ws.readyState === WebSocket.OPEN) {
-        // If no more viewers, notify agent to idle stream
-        room.agent.ws.send(JSON.stringify({ type: 'idle-stream', deviceId }));
+      const altId = dev ? (dev.id === deviceId ? dev.adb_serial : dev.id) : null;
+      const altRoom = altId ? this.deviceRooms.get(altId) : null;
+      if (altRoom) altRoom.viewers.delete(session);
+
+      const totalRemainingViewers = room.viewers.size + (altRoom ? altRoom.viewers.size : 0);
+      if (totalRemainingViewers === 0 && room.agent && room.agent.ws.readyState === WebSocket.OPEN) {
+        // If no more viewers across UUID or serial rooms, notify agent to pause cloud upload (0 idle bandwidth)
+        room.agent.ws.send(JSON.stringify({ type: 'idle-stream', deviceId, serial }));
         // DeviceService.updateStatus(deviceId, 'online');
         
         // SECURITY: Clear stealth mode when no viewers remain
