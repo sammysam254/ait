@@ -65,11 +65,14 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
     { expiresIn: '24h' }
   );
 
-  let backendHost = 'api.vertext.online';
-  try {
-    const parsed = new URL(config.backendUrl);
-    backendHost = parsed.host;
-  } catch (e) {}
+  let backendHost = process.env.STREAM_WS_HOST || 'api-streams.vertext.online';
+  if (!backendHost) {
+    backendHost = 'api.vertext.online';
+    try {
+      const parsed = new URL(config.backendUrl);
+      backendHost = parsed.host;
+    } catch (e) {}
+  }
 
   const streamWsUrl = `wss://${backendHost}/ws?token=${encodeURIComponent(streamToken)}&deviceId=${realDeviceId}`;
 

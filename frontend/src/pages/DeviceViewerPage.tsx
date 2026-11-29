@@ -491,7 +491,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       });
       setCanControl(shareAllowControl ?? true);
       const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsHost = import.meta.env.VITE_WS_HOST || 'api.vertext.online';
+      const wsHost = import.meta.env.VITE_STREAM_WS_HOST || 'api-streams.vertext.online';
       const wsUrl = `${wsProto}//${wsHost}/ws?token=${encodeURIComponent(shareSessionToken!)}&deviceId=${shareDeviceId}`;
       connectStream(wsUrl, shareSessionToken!);
     } else if (id) {
@@ -616,8 +616,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     let pingTimer: any = null;
     let streamPoller: any = null;
+    let wsOpened = false;
 
     ws.onopen = () => {
+      wsOpened = true;
       setStatus('connected');
       // Actively request streaming frame feed from the agent
       const reqId = activeDeviceIdRef.current || id;
@@ -855,11 +857,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         return;
       }
       if (isMountedRef.current && !reconnectTimerRef.current) {
+        const fallbackHost = ApiService.getActiveWsHost();
+        const fallbackUrl = !wsOpened && wsUrl.includes('api-streams.vertext.online')
+          ? `${wsProto}//${fallbackHost}/ws?token=${encodeURIComponent(token || '')}&deviceId=${currentDeviceId}`
+          : serverWsUrl;
         reconnectTimerRef.current = setTimeout(() => {
           if (isMountedRef.current) {
-            connectStream(serverWsUrl, serverToken);
+            connectStream(fallbackUrl, serverToken);
           }
-        }, 1500);
+        }, !wsOpened && fallbackUrl !== serverWsUrl ? 300 : 1500);
       }
     };
   };

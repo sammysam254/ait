@@ -1543,7 +1543,7 @@ function startStream(deviceId, targetSerial) {
 
       server.on('error', (err) => console.error(`[StreamBridge] Video server error for ${serial}:`, err.message));
 
-      // Scrcpy: video + control ONLY — zero audio risk, macroblock-aligned 1024px & safe codec options for Samsung/MediaTek Android 11
+      // Scrcpy: video + control ONLY — 720p @ 900kbps for ultra-low latency & smooth playback
       scrcpyProc = spawn(adbPath, [
         '-s', serial, 'shell',
         `CLASSPATH=${remoteJarPath}`,
@@ -1552,8 +1552,8 @@ function startStream(deviceId, targetSerial) {
         `scid=${scid}`,
         'log_level=info',
         'cleanup=false',
-        'max_size=1024',
-        'video_bit_rate=1600000',
+        'max_size=720',
+        'video_bit_rate=900000',
         'max_fps=60',
         'stay_awake=true',
         'control=true',

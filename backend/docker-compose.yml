@@ -1,4 +1,20 @@
 services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: vertex-saas-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - STREAM_DOMAIN=${STREAM_DOMAIN:-api-streams.vertext.online}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - backend
+
   backend:
     build:
       context: .
@@ -7,7 +23,6 @@ services:
     user: "0:0"
     restart: unless-stopped
     ports:
-      - "80:5000"
       - "5000:5000"
       - "4000:5000"
     environment:
@@ -15,6 +30,7 @@ services:
       - NODE_ENV=production
       - BACKEND_URL=https://api.vertext.online
       - FRONTEND_URL=https://vertext.online
+      - STREAM_WS_HOST=${STREAM_WS_HOST:-api-streams.vertext.online}
     env_file:
       - path: .env
         required: false
@@ -30,3 +46,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:
