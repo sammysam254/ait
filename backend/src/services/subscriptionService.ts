@@ -570,20 +570,33 @@ export class SubscriptionService {
   static adminExtendTrial(
     adminUserId: string,
     organizationId: string,
-    extraDays: number
+    extraDays: number,
+    clearTrial = false
   ): { success: boolean; organization?: Organization; trialEndsAt?: string; error?: string } {
     const org = inMemoryDb.organizations.get(organizationId);
     if (!org) return { success: false, error: 'Organization not found.' };
 
-    const days = Math.max(1, Math.min(365, Math.floor(Number(extraDays) || 0)));
     const now = new Date();
-    const existingEnd = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
-    const baseMs = existingEnd > now.getTime() ? existingEnd : now.getTime();
-    const newEnd = new Date(baseMs + days * 24 * 3600 * 1000);
+    const days = Math.max(-365, Math.min(365, Math.trunc(Number(extraDays) || 0)));
 
-    org.subscription_status = 'trial_active';
-    org.trial_started_at = org.trial_started_at || now.toISOString();
-    org.trial_ends_at = newEnd.toISOString();
+    if (clearTrial) {
+      org.trial_ends_at = now.toISOString();
+      org.subscription_status = 'expired';
+    } else {
+      const existingEnd = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
+      const baseMs = existingEnd > now.getTime() ? existingEnd : now.getTime();
+      const newEnd = new Date(baseMs + days * 24 * 3600 * 1000);
+
+      if (newEnd.getTime() <= now.getTime()) {
+        org.trial_ends_at = now.toISOString();
+        org.subscription_status = 'expired';
+      } else {
+        org.subscription_status = 'trial_active';
+        org.trial_started_at = org.trial_started_at || now.toISOString();
+        org.trial_ends_at = newEnd.toISOString();
+      }
+    }
+
     org.terms_accepted = true;
     org.terms_accepted_at = org.terms_accepted_at || now.toISOString();
     org.updated_at = now.toISOString();
@@ -592,10 +605,10 @@ export class SubscriptionService {
       id: uuidv4(),
       organization_id: organizationId,
       user_id: adminUserId,
-      action: 'ADMIN_EXTENDED_TRIAL',
+      action: clearTrial ? 'ADMIN_REMOVED_TRIAL' : days < 0 ? 'ADMIN_REDUCED_TRIAL' : 'ADMIN_EXTENDED_TRIAL',
       resource_type: 'subscription',
       resource_id: organizationId,
-      details: { extraDays: days, trialEndsAt: org.trial_ends_at },
+      details: { extraDays: days, clearTrial, status: org.subscription_status, trialEndsAt: org.trial_ends_at },
       created_at: now.toISOString(),
     });
 

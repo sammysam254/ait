@@ -141,17 +141,18 @@ router.post('/set-subscription', (req: Request, res: Response) => {
   });
 });
 
-// POST /api/admin/extend-trial - Super Admin extends a customer's trial days
+// POST /api/admin/extend-trial - Super Admin extends, reduces, or removes a customer's trial days
 router.post('/extend-trial', (req: Request, res: Response) => {
   const adminUser = req.user!;
-  const { organizationId, extraDays } = req.body;
+  const { organizationId, extraDays, clearTrial } = req.body;
 
-  if (!organizationId || !extraDays || Number(extraDays) < 1) {
-    return res.status(400).json({ error: 'organizationId and extraDays (>= 1) are required.' });
+  if (!organizationId || (!clearTrial && (!extraDays || Math.trunc(Number(extraDays)) === 0))) {
+    return res.status(400).json({ error: 'organizationId and non-zero extraDays (or clearTrial: true) are required.' });
   }
 
   const { SubscriptionService } = require('../services/subscriptionService');
-  const result = SubscriptionService.adminExtendTrial(adminUser.id, organizationId, Number(extraDays));
+  const days = Math.trunc(Number(extraDays) || 0);
+  const result = SubscriptionService.adminExtendTrial(adminUser.id, organizationId, days, Boolean(clearTrial));
 
   if (!result.success) {
     return res.status(404).json({ error: result.error });
@@ -161,7 +162,11 @@ router.post('/extend-trial', (req: Request, res: Response) => {
     success: true,
     organization: result.organization,
     trialEndsAt: result.trialEndsAt,
-    message: `Trial extended by ${Math.floor(Number(extraDays))} day(s).`,
+    message: clearTrial
+      ? 'Trial removed and subscription marked expired.'
+      : days < 0
+        ? `Trial reduced by ${Math.abs(days)} day(s).`
+        : `Trial extended by ${days} day(s).`,
   });
 });
 
