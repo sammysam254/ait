@@ -93,9 +93,11 @@ export const RegisterPage: React.FC = () => {
     <div className="min-h-screen bg-gray-950 flex flex-col justify-center items-center p-4">
       <div className="max-w-md w-full space-y-6">
         <div className="text-center space-y-2">
-          <div className="h-12 w-12 rounded-2xl bg-gradient-to-tr from-indigo-600 to-cyan-400 flex items-center justify-center mx-auto shadow-xl shadow-indigo-600/30">
-            <Smartphone className="h-6 w-6 text-white" />
-          </div>
+          <img
+            src="/logo.jpg"
+            alt="Vertext Digital"
+            className="h-14 w-14 rounded-2xl object-cover mx-auto shadow-xl shadow-indigo-600/30 ring-1 ring-white/15"
+          />
 
           {isInvite ? (
             <>

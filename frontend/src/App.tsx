@@ -21,6 +21,7 @@ import { PublicShareViewPage } from './pages/PublicShareViewPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { HomePage } from './pages/HomePage';
+import { LegalPage } from './pages/LegalPage';
 
 const HomeOrDashboard: React.FC = () => {
   const { user, loading } = useAuth();
@@ -157,6 +158,10 @@ export const App: React.FC = () => {
         <Routes>
           {/* Public Homepage (shows Vertext Digital landing page unless logged in) */}
           <Route path="/" element={<HomeOrDashboard />} />
+
+          {/* Public Legal Pages */}
+          <Route path="/terms" element={<LegalPage defaultTab="terms" />} />
+          <Route path="/privacy" element={<LegalPage defaultTab="privacy" />} />
 
           {/* Public Sharing URL */}
           <Route path="/share/:token" element={<PublicShareViewPage />} />

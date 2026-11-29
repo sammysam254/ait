@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { NavLink, Outlet, useNavigate } from 'react-router-dom';
+import { Link, NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   Smartphone,
   Server,
@@ -64,16 +64,14 @@ export const DashboardLayout: React.FC = () => {
         <div className="space-y-6">
           {/* Brand Logo */}
           <div className="flex items-center gap-3 px-2 py-1">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-indigo-600 via-indigo-500 to-cyan-400 flex items-center justify-center shadow-lg shadow-indigo-500/25 ring-1 ring-white/20">
-              <Smartphone className="h-5 w-5 text-white" />
-            </div>
+            <img src="/logo.jpg" alt="Vertext Digital" className="h-9 w-9 rounded-xl object-cover ring-1 ring-white/15 shadow-lg" />
             <div>
-              <span className="font-bold text-lg tracking-tight bg-gradient-to-r from-white via-gray-100 to-gray-400 bg-clip-text text-transparent">
-                VERTEX
-              </span>
-              <span className="ml-1 text-xs font-semibold px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-                CLOUD
-              </span>
+              <div className="font-bold text-sm tracking-tight text-white leading-none">
+                VERTEXT <span className="text-indigo-400">DIGITAL</span>
+              </div>
+              <div className="text-[10px] text-gray-500 tracking-wider uppercase mt-0.5">
+                Cloud Device Platform
+              </div>
             </div>
           </div>
 
@@ -115,8 +113,13 @@ export const DashboardLayout: React.FC = () => {
           </nav>
         </div>
 
-        {/* User Card */}
-        <div className="pt-4 border-t border-gray-800/80 space-y-2">
+        {/* Legal Links & User Card */}
+        <div className="pt-3 border-t border-gray-800/80 space-y-2">
+          <div className="flex items-center justify-center gap-3 pb-1">
+            <Link to="/terms" className="text-[11px] text-gray-500 hover:text-gray-300 transition">Terms</Link>
+            <span className="text-gray-700">•</span>
+            <Link to="/privacy" className="text-[11px] text-gray-500 hover:text-gray-300 transition">Privacy</Link>
+          </div>
           {isAdmin && (
             <div className="px-2.5 py-1.5 rounded-lg bg-purple-950/40 border border-purple-500/30 text-xs text-purple-300 flex items-center justify-between">
               <span className="flex items-center gap-1.5 font-semibold">
@@ -147,9 +150,9 @@ export const DashboardLayout: React.FC = () => {
 
       {/* Mobile Header */}
       <header className="md:hidden flex items-center justify-between p-4 border-b border-gray-800 bg-gray-900/90 backdrop-blur sticky top-0 z-40">
-        <div className="flex items-center gap-2">
-          <Smartphone className="h-6 w-6 text-indigo-400" />
-          <span className="font-bold text-lg tracking-tight">VERTEXT DIGITAL</span>
+        <div className="flex items-center gap-2.5">
+          <img src="/logo.jpg" alt="Vertext Digital" className="h-7 w-7 rounded-lg object-cover ring-1 ring-white/15" />
+          <span className="font-bold text-base tracking-tight">VERTEXT <span className="text-indigo-400">DIGITAL</span></span>
         </div>
         <button
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -184,12 +187,16 @@ export const DashboardLayout: React.FC = () => {
           </nav>
           <div className="pt-2 border-t border-gray-800 flex justify-between items-center text-xs">
             <span className="text-gray-400">{user?.email}</span>
-            <button
-              onClick={() => { logout(); navigate('/login'); }}
-              className="text-red-400 hover:underline"
-            >
-              Logout
-            </button>
+            <div className="flex items-center gap-3">
+              <Link to="/terms" onClick={() => setMobileMenuOpen(false)} className="text-gray-400 hover:text-gray-200">Terms</Link>
+              <Link to="/privacy" onClick={() => setMobileMenuOpen(false)} className="text-gray-400 hover:text-gray-200">Privacy</Link>
+              <button
+                onClick={() => { logout(); navigate('/login'); }}
+                className="text-red-400 hover:underline"
+              >
+                Logout
+              </button>
+            </div>
           </div>
         </div>
       )}

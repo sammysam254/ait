@@ -202,9 +202,11 @@ export const HomePage: React.FC = () => {
       <header className="sticky top-0 z-50 bg-[#0a0a0f]/80 backdrop-blur-xl border-b border-white/[0.07]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center gap-2.5 group">
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-indigo-500 to-purple-600 flex items-center justify-center shadow-lg shadow-indigo-500/25 group-hover:scale-105 transition-transform">
-              <Smartphone className="h-5 w-5 text-white" />
-            </div>
+            <img
+              src="/logo.jpg"
+              alt="Vertext Digital"
+              className="w-9 h-9 rounded-xl object-cover shadow-lg shadow-indigo-500/25 ring-1 ring-white/15 group-hover:scale-105 transition-transform"
+            />
             <div className="flex flex-col">
               <span className="font-extrabold text-base tracking-tight text-white leading-none">
                 VERTEXT <span className="text-indigo-400">DIGITAL</span>
@@ -766,10 +768,8 @@ export const HomePage: React.FC = () => {
       <footer className="border-t border-white/[0.07] bg-[#08080c] py-12">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid sm:grid-cols-2 lg:grid-cols-4 gap-8">
           <div className="space-y-3">
-            <div className="flex items-center gap-2">
-              <div className="w-8 h-8 rounded-lg bg-indigo-600 flex items-center justify-center">
-                <Smartphone className="h-4 w-4 text-white" />
-              </div>
+            <div className="flex items-center gap-2.5">
+              <img src="/logo.jpg" alt="Vertext Digital" className="w-8 h-8 rounded-lg object-cover ring-1 ring-white/15" />
               <span className="font-extrabold text-sm tracking-tight text-white">
                 VERTEXT <span className="text-indigo-400">DIGITAL</span>
               </span>
@@ -799,18 +799,23 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div className="space-y-2.5">
-            <div className="text-xs font-bold uppercase tracking-wider text-gray-300">Security</div>
+            <div className="text-xs font-bold uppercase tracking-wider text-gray-300">Legal & Security</div>
             <ul className="space-y-2 text-xs text-gray-400">
+              <li><Link to="/terms" className="hover:text-white transition">Terms of Service (25 Terms)</Link></li>
+              <li><Link to="/privacy" className="hover:text-white transition">Privacy Policy (25 Terms)</Link></li>
               <li className="flex items-center gap-1.5"><Lock className="h-3.5 w-3.5 text-emerald-400" /> Isolated Subdomain Portals</li>
               <li className="flex items-center gap-1.5"><Users className="h-3.5 w-3.5 text-indigo-400" /> Role-Based Team Access</li>
-              <li className="flex items-center gap-1.5"><Layers className="h-3.5 w-3.5 text-cyan-400" /> Multi-Server Failover</li>
             </ul>
           </div>
         </div>
 
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-10 pt-6 border-t border-white/[0.06] flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-gray-500">
           <span>© {new Date().getFullYear()} Vertext Digital. All rights reserved.</span>
-          <span>vertext.online • Cloud Android Device Management</span>
+          <div className="flex items-center gap-4">
+            <Link to="/terms" className="hover:text-gray-300 transition">Terms</Link>
+            <Link to="/privacy" className="hover:text-gray-300 transition">Privacy</Link>
+            <span>vertext.online • Cloud Android Device Management</span>
+          </div>
         </div>
       </footer>
     </div>
