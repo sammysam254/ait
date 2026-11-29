@@ -696,6 +696,13 @@ export class ApiService {
     });
   }
 
+  static async adminExtendTrial(organizationId: string, extraDays: number) {
+    return this.request<{ success: boolean; organization: any; trialEndsAt: string; message: string }>('/admin/extend-trial', {
+      method: 'POST',
+      body: JSON.stringify({ organizationId, extraDays }),
+    });
+  }
+
   // Admin
   static async getAdminOverview() {
     try {

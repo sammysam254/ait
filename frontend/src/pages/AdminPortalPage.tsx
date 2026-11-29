@@ -37,6 +37,8 @@ export const AdminPortalPage: React.FC = () => {
   const [maxDevices, setMaxDevices] = useState<number>(15);
   const [maxAgents, setMaxAgents] = useState<number>(2);
   const [durationDays, setDurationDays] = useState<number>(30);
+  const [customTrialDays, setCustomTrialDays] = useState<number>(5);
+  const [extendingTrial, setExtendingTrial] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
@@ -130,6 +132,28 @@ export const AdminPortalPage: React.FC = () => {
       setFeedback({ type: 'error', message: err.message || 'Save request failed.' });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleExtendTrial = async (extraDays: number) => {
+    if (!selectedOrg || extraDays < 1) return;
+    setExtendingTrial(true);
+    setFeedback(null);
+    try {
+      const res = await ApiService.adminExtendTrial(selectedOrg.id, extraDays);
+      if (res.success) {
+        setEditStatus('trial_active');
+        setSelectedOrg((prev: any) => prev ? { ...prev, subscriptionStatus: 'trial_active', trialEndsAt: res.trialEndsAt } : prev);
+        setFeedback({
+          type: 'success',
+          message: `Trial extended by ${extraDays} day(s) for ${selectedOrg.name}! Ends: ${new Date(res.trialEndsAt).toLocaleDateString()}`,
+        });
+        await loadAdminData();
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err.message || 'Failed to extend trial.' });
+    } finally {
+      setExtendingTrial(false);
     }
   };
 
@@ -524,6 +548,52 @@ export const AdminPortalPage: React.FC = () => {
                     onChange={(e) => setDurationDays(Number(e.target.value))}
                     className="w-full px-3 py-1.5 rounded-lg bg-gray-950 border border-gray-800 text-white text-xs font-semibold focus:outline-none focus:border-indigo-500"
                   />
+                </div>
+              </div>
+
+              {/* Extend Trial Days */}
+              <div className="p-3.5 rounded-2xl bg-amber-500/5 border border-amber-500/25 space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-amber-300 flex items-center gap-1.5">
+                    <Clock className="h-3.5 w-3.5" />
+                    <span>Extend Trial Days</span>
+                  </span>
+                  <span className="text-[11px] text-gray-400">
+                    {selectedOrg.trialEndsAt
+                      ? `Ends: ${new Date(selectedOrg.trialEndsAt).toLocaleDateString()}`
+                      : 'No active trial end date'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[3, 5, 7, 14, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      disabled={extendingTrial}
+                      onClick={() => handleExtendTrial(d)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 text-[11px] font-bold transition disabled:opacity-50"
+                    >
+                      +{d}d
+                    </button>
+                  ))}
+                  <div className="flex items-center gap-1 ml-auto">
+                    <input
+                      type="number"
+                      min="1"
+                      max="365"
+                      value={customTrialDays}
+                      onChange={(e) => setCustomTrialDays(Number(e.target.value))}
+                      className="w-14 px-2 py-1 rounded-lg bg-gray-950 border border-gray-800 text-white text-[11px] font-semibold focus:outline-none focus:border-amber-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={extendingTrial || customTrialDays < 1}
+                      onClick={() => handleExtendTrial(customTrialDays)}
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold transition disabled:opacity-50"
+                    >
+                      {extendingTrial ? '...' : 'Extend'}
+                    </button>
+                  </div>
                 </div>
               </div>
 

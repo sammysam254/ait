@@ -79,6 +79,7 @@ router.get('/customers', (req: Request, res: Response) => {
       maxDevices: org.max_devices,
       maxAgents: org.max_agents,
       subscriptionStatus: org.subscription_status || 'expired',
+      trialEndsAt: org.trial_ends_at || null,
       currentPeriodEnd: org.current_period_end || null,
       customPricing: org.custom_pricing || null,
       priceAdjustmentUsd: org.price_adjustment_usd || 0,
@@ -137,6 +138,30 @@ router.post('/set-subscription', (req: Request, res: Response) => {
     success: true,
     organization: result.organization,
     message: `Subscription and pricing override successfully saved for organization.`,
+  });
+});
+
+// POST /api/admin/extend-trial - Super Admin extends a customer's trial days
+router.post('/extend-trial', (req: Request, res: Response) => {
+  const adminUser = req.user!;
+  const { organizationId, extraDays } = req.body;
+
+  if (!organizationId || !extraDays || Number(extraDays) < 1) {
+    return res.status(400).json({ error: 'organizationId and extraDays (>= 1) are required.' });
+  }
+
+  const { SubscriptionService } = require('../services/subscriptionService');
+  const result = SubscriptionService.adminExtendTrial(adminUser.id, organizationId, Number(extraDays));
+
+  if (!result.success) {
+    return res.status(404).json({ error: result.error });
+  }
+
+  return res.json({
+    success: true,
+    organization: result.organization,
+    trialEndsAt: result.trialEndsAt,
+    message: `Trial extended by ${Math.floor(Number(extraDays))} day(s).`,
   });
 });
 

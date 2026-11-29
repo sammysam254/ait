@@ -528,6 +528,12 @@ export class SubscriptionService {
     if (params.subscriptionStatus === 'active') {
       org.current_period_start = now.toISOString();
       org.current_period_end = periodEnd.toISOString();
+    } else if (params.subscriptionStatus === 'trial_active') {
+      const existingEnd = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
+      const baseMs = existingEnd > now.getTime() ? existingEnd : now.getTime();
+      const trialDays = params.durationDays !== undefined ? params.durationDays : 5;
+      org.trial_started_at = org.trial_started_at || now.toISOString();
+      org.trial_ends_at = new Date(baseMs + trialDays * 24 * 3600 * 1000).toISOString();
     }
     org.terms_accepted = true;
     org.terms_accepted_at = org.terms_accepted_at || now.toISOString();
@@ -559,5 +565,41 @@ export class SubscriptionService {
 
     inMemoryDb.save();
     return { success: true, organization: org };
+  }
+
+  static adminExtendTrial(
+    adminUserId: string,
+    organizationId: string,
+    extraDays: number
+  ): { success: boolean; organization?: Organization; trialEndsAt?: string; error?: string } {
+    const org = inMemoryDb.organizations.get(organizationId);
+    if (!org) return { success: false, error: 'Organization not found.' };
+
+    const days = Math.max(1, Math.min(365, Math.floor(Number(extraDays) || 0)));
+    const now = new Date();
+    const existingEnd = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
+    const baseMs = existingEnd > now.getTime() ? existingEnd : now.getTime();
+    const newEnd = new Date(baseMs + days * 24 * 3600 * 1000);
+
+    org.subscription_status = 'trial_active';
+    org.trial_started_at = org.trial_started_at || now.toISOString();
+    org.trial_ends_at = newEnd.toISOString();
+    org.terms_accepted = true;
+    org.terms_accepted_at = org.terms_accepted_at || now.toISOString();
+    org.updated_at = now.toISOString();
+
+    inMemoryDb.auditLogs.unshift({
+      id: uuidv4(),
+      organization_id: organizationId,
+      user_id: adminUserId,
+      action: 'ADMIN_EXTENDED_TRIAL',
+      resource_type: 'subscription',
+      resource_id: organizationId,
+      details: { extraDays: days, trialEndsAt: org.trial_ends_at },
+      created_at: now.toISOString(),
+    });
+
+    inMemoryDb.save();
+    return { success: true, organization: org, trialEndsAt: org.trial_ends_at };
   }
 }
