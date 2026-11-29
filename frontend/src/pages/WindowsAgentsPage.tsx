@@ -56,7 +56,7 @@ export const WindowsAgentsPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-white tracking-tight">Registered Windows Hosts</h1>
           <p className="text-xs md:text-sm text-gray-400">
-            Windows computers running the Vertex Cloud Host Agent & ADB/scrcpy daemon
+            Windows computers running the Vertext Digital Host Agent & ADB/scrcpy daemon
           </p>
         </div>
 

@@ -20,6 +20,22 @@ import { AdminPortalPage } from './pages/AdminPortalPage';
 import { PublicShareViewPage } from './pages/PublicShareViewPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
+import { HomePage } from './pages/HomePage';
+
+const HomeOrDashboard: React.FC = () => {
+  const { user, loading } = useAuth();
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-[#0a0a0f] flex items-center justify-center text-indigo-400">
+        Loading Vertext Digital...
+      </div>
+    );
+  }
+  if (user) {
+    return <Navigate to="/dashboard" replace />;
+  }
+  return <HomePage />;
+};
 
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { user, loading } = useAuth();
@@ -30,7 +46,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
   if (loading) {
     return (
       <div className="min-h-screen bg-gray-950 flex items-center justify-center text-indigo-400">
-        Loading Vertex Cloud...
+        Loading Vertext Digital...
       </div>
     );
   }
@@ -139,6 +155,9 @@ export const App: React.FC = () => {
     <BrowserRouter>
       <AuthProvider>
         <Routes>
+          {/* Public Homepage (shows Vertext Digital landing page unless logged in) */}
+          <Route path="/" element={<HomeOrDashboard />} />
+
           {/* Public Sharing URL */}
           <Route path="/share/:token" element={<PublicShareViewPage />} />
 
@@ -148,14 +167,12 @@ export const App: React.FC = () => {
 
           {/* Authenticated Dashboard */}
           <Route
-            path="/"
             element={
               <ProtectedRoute>
                 <DashboardLayout />
               </ProtectedRoute>
             }
           >
-            <Route index element={<Navigate to="/dashboard" replace />} />
             <Route path="dashboard" element={<DashboardOverview />} />
             <Route path="devices" element={<DevicesPage />} />
             <Route path="viewer/:id" element={<DeviceViewerPage />} />

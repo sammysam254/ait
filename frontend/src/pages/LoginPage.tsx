@@ -153,7 +153,7 @@ export const LoginPage: React.FC = () => {
             <Smartphone className="h-6 w-6 text-white" />
           </div>
           <h1 className="text-2xl font-extrabold text-white tracking-tight">
-            {tenant ? tenant.name : 'Vertex Cloud Device Farm'}
+            {tenant ? tenant.name : 'Vertext Digital Device Farm'}
           </h1>
           <p className="text-xs text-gray-400">
             {tenant ? `Private Device Access Gateway • ${tenant.domain}` : 'Enterprise scrcpy 3.3.4 Multi-Tenant SaaS Platform'}

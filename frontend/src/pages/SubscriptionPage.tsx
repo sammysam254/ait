@@ -324,7 +324,7 @@ export const SubscriptionPage: React.FC = () => {
                 className="mt-0.5 sm:mt-0 h-4 w-4 rounded border-gray-700 bg-gray-950 text-indigo-600 focus:ring-indigo-500 focus:ring-offset-gray-900"
               />
               <span className="text-xs font-semibold text-gray-300 group-hover:text-white">
-                I have read, understood, and agree to all 5 Vertex Cloud Subscription & Suspension Terms.
+                I have read, understood, and agree to all 5 Vertext Digital Subscription & Suspension Terms.
               </span>
             </label>
 

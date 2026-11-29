@@ -104,7 +104,7 @@ export const PublicShareViewPage: React.FC = () => {
             {unavailableError || 'This device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.'}
           </div>
           <p className="text-[11px] text-gray-500">
-            Protected by Vertex Cloud Device Security
+            Protected by Vertext Digital Device Security
           </p>
         </div>
       </div>

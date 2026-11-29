@@ -149,7 +149,7 @@ export const DashboardLayout: React.FC = () => {
       <header className="md:hidden flex items-center justify-between p-4 border-b border-gray-800 bg-gray-900/90 backdrop-blur sticky top-0 z-40">
         <div className="flex items-center gap-2">
           <Smartphone className="h-6 w-6 text-indigo-400" />
-          <span className="font-bold text-lg tracking-tight">VERTEX CLOUD</span>
+          <span className="font-bold text-lg tracking-tight">VERTEXT DIGITAL</span>
         </div>
         <button
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
