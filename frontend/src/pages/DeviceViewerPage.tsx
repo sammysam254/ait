@@ -800,12 +800,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 const liveEdge = buf.end(buf.length - 1);
                 const drift = liveEdge - videoRef.current.currentTime;
 
-                if (drift > 0.12) {
+                if (drift > 0.35) {
                   videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.005);
-                } else if (drift > 0.035) {
-                  // Smooth micro-catchup without visible frame jump
-                  videoRef.current.playbackRate = 1.08;
+                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.02);
+                } else if (drift > 0.05) {
+                  // Smooth micro-catchup without visible frame jump / slideshow stepping
+                  videoRef.current.playbackRate = 1.12;
                 } else if (videoRef.current.playbackRate !== 1.0) {
                   videoRef.current.playbackRate = 1.0;
                 }
@@ -1551,6 +1551,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             autoPlay
             playsInline
             muted
+            disablePictureInPicture
             onLoadedMetadata={() => {
               if (videoRef.current?.videoWidth && videoRef.current?.videoHeight) {
                 setStreamDimensions({

@@ -1553,12 +1553,12 @@ function startStream(deviceId, targetSerial) {
         'log_level=info',
         'cleanup=false',
         'max_size=720',
-        'video_bit_rate=900000',
+        'video_bit_rate=1100000',
         'max_fps=60',
         'stay_awake=true',
         'control=true',
         'audio=false',
-        'video_codec_options=i-frame-interval:int=1',
+        'video_codec_options=i-frame-interval:int=2',
         'downsize_on_error=true',
       ]);
 
