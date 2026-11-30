@@ -7,6 +7,9 @@ import { DeviceService } from '../services/deviceService';
 import { SecurityService } from '../services/securityService';
 import { DeviceStealthService } from '../services/deviceStealthService';
 import { DeviceAntiDetectionService } from '../services/deviceAntiDetectionService';
+import { AccountSuspensionService } from '../services/trustSafety/AccountSuspensionService';
+import { AgentRevocationService } from '../services/trustSafety/AgentRevocationService';
+import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
 
 interface ClientSession {
   ws: WebSocket;
@@ -68,6 +71,63 @@ export class SignalingServer {
     }
   }
 
+  /**
+   * Immediately disconnects all active viewers and agents belonging to a suspended organization
+   */
+  public static disconnectOrganizationSessions(organizationId: string, reason: string) {
+    if (!SignalingServer.instance) return;
+    for (const room of SignalingServer.instance.deviceRooms.values()) {
+      for (const viewer of Array.from(room.viewers)) {
+        if (viewer.organizationId === organizationId) {
+          try {
+            if (viewer.ws.readyState === WebSocket.OPEN) {
+              viewer.ws.send(JSON.stringify({ type: 'account-suspended', message: reason }));
+              viewer.ws.close(4003, 'Account suspended');
+            }
+          } catch (e) {}
+          room.viewers.delete(viewer);
+        }
+      }
+      if (room.agent && room.agent.organizationId === organizationId) {
+        try {
+          if (room.agent.ws.readyState === WebSocket.OPEN) {
+            room.agent.ws.send(JSON.stringify({ type: 'account-suspended', message: reason }));
+            room.agent.ws.close(4003, 'Account suspended');
+          }
+        } catch (e) {}
+        room.agent = undefined;
+      }
+    }
+    for (const agent of Array.from(SignalingServer.instance.connectedAgents)) {
+      if (agent.organizationId === organizationId) {
+        try {
+          if (agent.ws.readyState === WebSocket.OPEN) {
+            agent.ws.close(4003, 'Account suspended');
+          }
+        } catch (e) {}
+        SignalingServer.instance.connectedAgents.delete(agent);
+      }
+    }
+  }
+
+  /**
+   * Immediately disconnects a revoked Windows agent
+   */
+  public static disconnectAgent(agentId: string, reason: string) {
+    if (!SignalingServer.instance) return;
+    for (const agent of Array.from(SignalingServer.instance.connectedAgents)) {
+      if (agent.agentId === agentId) {
+        try {
+          if (agent.ws.readyState === WebSocket.OPEN) {
+            agent.ws.send(JSON.stringify({ type: 'agent-revoked', message: reason }));
+            agent.ws.close(4003, 'Agent revoked');
+          }
+        } catch (e) {}
+        SignalingServer.instance.connectedAgents.delete(agent);
+      }
+    }
+  }
+
   private initialize() {
     this.wss.on('connection', (ws: WebSocket, req) => {
       try { (ws as any)._socket?.setNoDelay?.(true); } catch (e) {}
@@ -99,6 +159,26 @@ export class SignalingServer {
         }
 
         if (decoded.type === 'agent') {
+          if (AgentRevocationService.isAgentRevoked(decoded.agentId)) {
+            SecurityEventService.emitAsync({
+              event_type: 'revoked_agent_reuse',
+              organization_id: decoded.organizationId,
+              agent_id: decoded.agentId,
+              ip_address: req.socket.remoteAddress,
+              source: 'websocket_signaling',
+              severity: 'high',
+              details: { direct_evidence: true, reason: 'Revoked agent attempted WebSocket connection' },
+            });
+            ws.send(JSON.stringify({ type: 'agent-revoked', message: 'Agent credentials have been revoked.' }));
+            ws.close(4003, 'Agent revoked');
+            return;
+          }
+          const orgBlock = AccountSuspensionService.isAccountBlocked(undefined, decoded.organizationId);
+          if (orgBlock.blocked) {
+            ws.send(JSON.stringify({ type: 'account-suspended', message: 'Organization account is suspended.' }));
+            ws.close(4003, 'Account suspended');
+            return;
+          }
           // Connected agent
           session = {
             ws,
@@ -137,6 +217,14 @@ export class SignalingServer {
           const userId = decoded.id || decoded.sub;
           const userEmail = (decoded.email || '').toLowerCase().trim();
           const isSuperAdmin = userEmail === 'sammyseth260@gmail.com';
+          if (!isSuperAdmin) {
+            const userBlock = AccountSuspensionService.isAccountBlocked(userId, decoded.organizationId);
+            if (userBlock.blocked) {
+              ws.send(JSON.stringify({ type: 'account-suspended', message: 'Account is suspended.' }));
+              ws.close(4003, 'Account suspended');
+              return;
+            }
+          }
 
           let profile = inMemoryDb.profiles.get(userId);
           if (!profile) {

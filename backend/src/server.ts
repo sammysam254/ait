@@ -16,6 +16,10 @@ import cloudflareRoutes from './routes/cloudflareRoutes';
 import adminRoutes from './routes/adminRoutes';
 import subscriptionRoutes from './routes/subscriptionRoutes';
 import domainRoutes from './routes/domainRoutes';
+import trustSafetyRoutes from './routes/trustSafetyRoutes';
+import { initializeTrustSafetyEngine } from './services/trustSafety';
+
+initializeTrustSafetyEngine();
 
 const app = express();
 
@@ -123,6 +127,7 @@ app.use('/api/cloudflare', cloudflareRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/subscription', subscriptionRoutes);
 app.use('/api/domains', domainRoutes);
+app.use('/api/trust-safety', trustSafetyRoutes);
 
 // ─── BLOCK UNKNOWN ROUTES ─────────────────────────────────────────────────────
 app.use('/api/*', (_req: Request, res: Response) => {

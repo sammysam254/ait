@@ -23,12 +23,22 @@ export function getSupabaseAdmin(): SupabaseClient | null {
   return supabaseClient;
 }
 
+export type AccountStatus =
+  | 'active'
+  | 'warning'
+  | 'restricted'
+  | 'temporarily_suspended'
+  | 'permanently_suspended';
+
 export interface Profile {
   id: string;
   email: string;
   full_name: string;
   avatar_url?: string;
   system_role: 'admin' | 'customer' | 'assigned_user';
+  account_status?: AccountStatus;
+  suspended_at?: string;
+  suspension_reason?: string;
   created_at: string;
   updated_at: string;
 }
@@ -57,6 +67,7 @@ export interface Organization {
   price_adjustment_usd?: number;
   pricing_note?: string;
   contact_phone?: string;
+  account_status?: AccountStatus;
 }
 
 export interface Agent {

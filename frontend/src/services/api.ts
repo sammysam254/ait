@@ -47,7 +47,7 @@ export class ApiService {
           }
         }
       }
-    } catch {}
+    } catch { }
   }
 
   private static async failoverToHealthyServer(): Promise<boolean> {
@@ -66,7 +66,7 @@ export class ApiService {
           activeServerIndex = i;
           return true;
         }
-      } catch {}
+      } catch { }
     }
     return false;
   }
@@ -90,7 +90,7 @@ export class ApiService {
           return data.session.access_token;
         }
       }
-    } catch (e) {}
+    } catch (e) { }
     return this.getToken();
   }
 
@@ -214,7 +214,7 @@ export class ApiService {
         ) {
           localStorage.removeItem('vtx_token');
           localStorage.removeItem('vtx_user');
-          await supabase.auth.signOut().catch(() => {});
+          await supabase.auth.signOut().catch(() => { });
           throw e;
         }
       }
@@ -279,7 +279,7 @@ export class ApiService {
               inviteToken,
             },
           },
-        }).catch(() => {});
+        }).catch(() => { });
 
         localStorage.setItem('vtx_token', backendRes.token);
         localStorage.setItem('vtx_user', JSON.stringify(backendRes.user));
@@ -350,7 +350,7 @@ export class ApiService {
           if (meRes?.user) {
             userObj = { ...userObj, ...meRes.user };
           }
-        } catch (e) {}
+        } catch (e) { }
 
         localStorage.setItem('vtx_user', JSON.stringify(userObj));
         return { token, user: userObj };
@@ -377,12 +377,12 @@ export class ApiService {
             if (meRes?.user) {
               userObj = { ...userObj, ...meRes.user };
             }
-          } catch (e) {}
+          } catch (e) { }
 
           localStorage.setItem('vtx_user', JSON.stringify(userObj));
           return { token, user: userObj };
         }
-      } catch (e) {}
+      } catch (e) { }
 
       // Confirmation email required
       throw new Error('Account created! If you received a confirmation email, please confirm it, then sign in.');
@@ -424,7 +424,7 @@ export class ApiService {
         ) {
           localStorage.removeItem('vtx_token');
           localStorage.removeItem('vtx_user');
-          await supabase.auth.signOut().catch(() => {});
+          await supabase.auth.signOut().catch(() => { });
           throw e;
         }
       }
@@ -876,5 +876,102 @@ export class ApiService {
     } else if (!data?.user) {
       throw new Error('Password updated, please sign in again.');
     }
+  }
+
+  // ─── TRUST & SAFETY ENGINE ────────────────────────────────────────────────
+  static async getMyTrustSafetyStatus(): Promise<any> {
+    return await this.request<any>('/trust-safety/my-status');
+  }
+
+  static async submitAppeal(payload: { suspensionId?: string; caseId?: string; customerStatement: string }): Promise<any> {
+    return await this.request<any>('/trust-safety/appeals', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static async markTrustNotificationRead(id: string): Promise<any> {
+    return await this.request<any>(`/trust-safety/notifications/${id}/read`, { method: 'POST' });
+  }
+
+  static async getTrustSafetyOverview(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/overview');
+  }
+
+  static async getTrustSafetyCases(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/cases');
+  }
+
+  static async getTrustSafetyCaseDetail(id: string): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/cases/${id}`);
+  }
+
+  static async markCaseFalsePositive(id: string, rationale: string): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/cases/${id}/mark-false-positive`, {
+      method: 'POST',
+      body: JSON.stringify({ rationale }),
+    });
+  }
+
+  static async getTrustSafetyRules(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/rules');
+  }
+
+  static async updateTrustSafetyRule(id: string, payload: any): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/rules/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static async updateTrustSafetyPolicyConfig(payload: any): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/policy-config', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  static async getTrustSafetySuspensions(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/suspensions');
+  }
+
+  static async restoreSuspendedAccount(customerId: string, organizationId: string, rationale: string): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/suspensions/${customerId}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ organizationId, rationale }),
+    });
+  }
+
+  static async getTrustSafetyAppeals(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/appeals');
+  }
+
+  static async reviewAppeal(appealId: string, decision: 'upheld' | 'overturned' | 'modified_to_warning', rationale: string): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/appeals/${appealId}/review`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, rationale }),
+    });
+  }
+
+  static async getTrustSafetyAlerts(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/alerts');
+  }
+
+  static async resolveTrustSafetyAlert(id: string, status: 'resolved' | 'dismissed' = 'resolved'): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/alerts/${id}/resolve`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    });
+  }
+
+  static async revokeTrustSafetyAgent(agentId: string, reason: string): Promise<any> {
+    return await this.request<any>(`/trust-safety/admin/agents/${agentId}/revoke`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    });
+  }
+
+  static async getTrustSafetyAuditLogs(): Promise<any> {
+    return await this.request<any>('/trust-safety/admin/audit-logs');
   }
 }

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
+import { TrustSafetyAdminPanel } from '../components/TrustSafetyAdminPanel';
 
 export const AdminPortalPage: React.FC = () => {
   const { user } = useAuth();
@@ -41,6 +42,7 @@ export const AdminPortalPage: React.FC = () => {
   const [extendingTrial, setExtendingTrial] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [portalTab, setPortalTab] = useState<'operations' | 'trust_safety'>('operations');
 
   const isSuperAdmin = user?.email?.toLowerCase().trim() === 'sammyseth260@gmail.com';
 
@@ -184,6 +186,34 @@ export const AdminPortalPage: React.FC = () => {
           <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
         </button>
       </div>
+
+      <div className="flex gap-2 border-b border-gray-800 pb-3">
+        <button
+          onClick={() => setPortalTab('operations')}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${
+            portalTab === 'operations'
+              ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20'
+              : 'bg-gray-900 text-gray-400 hover:text-white border border-gray-800'
+          }`}
+        >
+          Customers, Plans & Billing
+        </button>
+        <button
+          onClick={() => setPortalTab('trust_safety')}
+          className={`px-4 py-2 rounded-xl text-xs font-semibold transition ${
+            portalTab === 'trust_safety'
+              ? 'bg-rose-600 text-white shadow-md shadow-rose-600/20'
+              : 'bg-gray-900 text-gray-400 hover:text-white border border-gray-800'
+          }`}
+        >
+          Trust & Safety Enforcement Engine
+        </button>
+      </div>
+
+      {portalTab === 'trust_safety' ? (
+        <TrustSafetyAdminPanel />
+      ) : (
+        <>
 
       {/* Admin Stats Grid */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -655,6 +685,8 @@ export const AdminPortalPage: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

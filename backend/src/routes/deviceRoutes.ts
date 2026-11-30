@@ -5,6 +5,7 @@ import { DeviceService } from '../services/deviceService';
 import { SecurityService } from '../services/securityService';
 import { inMemoryDb } from '../database/supabaseClient';
 import { config } from '../config';
+import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
 
 const router = Router();
 
@@ -30,6 +31,23 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
   const result = DeviceService.getDeviceById(id, user);
 
   if (result.status !== 200) {
+    if (result.status === 403) {
+      const targetDevice = inMemoryDb.devices.get(id);
+      SecurityEventService.emitAsync({
+        event_type: 'unauthorized_device_access',
+        customer_id: user.id,
+        organization_id: user.organizationId,
+        device_id: id,
+        ip_address: (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress,
+        source: 'device_access_api',
+        severity: 'high',
+        details: {
+          requested_device_owner: targetDevice?.organization_id || 'unknown',
+          authorization_result: 'denied',
+          direct_evidence: true,
+        },
+      });
+    }
     return res.status(result.status).json({ error: result.error });
   }
 

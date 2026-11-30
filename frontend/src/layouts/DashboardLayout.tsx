@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiService } from '../services/api';
+import { TrustSafetyBanner } from '../components/TrustSafetyBanner';
 
 export const DashboardLayout: React.FC = () => {
   const { user, logout, switchAccountDemo } = useAuth();
@@ -203,6 +204,7 @@ export const DashboardLayout: React.FC = () => {
 
       {/* Main Content Area */}
       <main className="flex-1 overflow-y-auto p-4 md:p-8 bg-gradient-to-b from-gray-950 via-gray-900 to-gray-950 flex flex-col">
+        <TrustSafetyBanner />
         {subscriptionExpired && isCustomer && (
           <div className="mb-6 p-4 rounded-2xl bg-gradient-to-r from-red-950/80 to-purple-950/80 border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xl">
             <div className="flex items-center gap-3">

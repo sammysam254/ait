@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authenticate } from '../middleware/auth';
 import { SharingService } from '../services/sharingService';
 import { DeviceService } from '../services/deviceService';
+import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
 
 const router = Router();
 
@@ -134,6 +135,17 @@ router.post('/public/:token/verify-pin', async (req: Request, res: Response) => 
   const result = await SharingService.verifyPinAndAuthorize(token, pin.toString().trim(), clientIp);
 
   if (!result.success) {
+    SecurityEventService.emitAsync({
+      event_type: 'pin_verification_failed',
+      device_id: result.deviceId,
+      ip_address: clientIp,
+      source: 'sharing_pin_api',
+      severity: 'medium',
+      details: {
+        shareTokenPrefix: token.slice(0, 8),
+        authorization_result: 'denied',
+      },
+    });
     return res.status(401).json({ error: result.error });
   }
 

@@ -5,6 +5,7 @@ import { config } from '../config';
 import { inMemoryDb, Profile, Organization } from '../database/supabaseClient';
 import { authenticate } from '../middleware/auth';
 import { resolveOrgFromHost } from '../services/domainService';
+import { AccountSuspensionService } from '../services/trustSafety/AccountSuspensionService';
 
 const router = Router();
 
@@ -17,6 +18,12 @@ router.post('/login', (req: Request, res: Response) => {
   }
 
   const cleanEmail = email.toLowerCase().trim();
+
+  if (AccountSuspensionService.isEmailPermanentlySuspended(cleanEmail)) {
+    return res.status(403).json({
+      error: 'This account has been permanently suspended and cannot be reactivated through registration.',
+    });
+  }
 
   // Resolve custom domain organization if visiting via a custom domain
   const rawHost = (host as string) || (req.headers['x-vertex-domain'] as string) || (req.headers['x-forwarded-host'] as string) || req.headers.host || '';
@@ -240,6 +247,12 @@ router.post('/register', (req: Request, res: Response) => {
   }
 
   const cleanEmail = email.toLowerCase().trim();
+
+  if (AccountSuspensionService.isEmailPermanentlySuspended(cleanEmail)) {
+    return res.status(403).json({
+      error: 'This account has been permanently suspended and cannot be reactivated through registration.',
+    });
+  }
 
   // Resolve custom domain organization if visiting via a custom domain
   const rawHost = (host as string) || (req.headers['x-vertex-domain'] as string) || (req.headers['x-forwarded-host'] as string) || req.headers.host || '';

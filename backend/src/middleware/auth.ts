@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { inMemoryDb } from '../database/supabaseClient';
 import { resolveOrgFromHost } from '../services/domainService';
+import { AccountSuspensionService } from '../services/trustSafety/AccountSuspensionService';
 
 const SUPABASE_FALLBACK_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImhtZnNoeHhtcmF4cmRnbWtwd3ZvIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTUwMTIwNDUsImV4cCI6MjExMDU4ODA0NX0.a1CmJ4CuxZpPTeBx4GHcth1uUhYyLbTRnxmWQ6L7yvo';
 const verifiedSupabaseTokenCache = new Map<string, { user: any; expiresAt: number }>();
@@ -194,6 +195,30 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
       system_role: isSuperAdmin ? 'admin' : (assignedUser ? 'assigned_user' : 'customer'),
       organizationId: organizationId,
     };
+
+    // Authoritative Trust & Safety Suspension Gate (never rely on frontend alone)
+    if (!isSuperAdmin) {
+      const block = AccountSuspensionService.isAccountBlocked(req.user.id, req.user.organizationId);
+      if (block.blocked) {
+        const allowWhileSuspended =
+          req.originalUrl.startsWith('/api/trust-safety/my-status') ||
+          req.originalUrl.startsWith('/api/trust-safety/appeals') ||
+          req.originalUrl.startsWith('/api/trust-safety/notifications') ||
+          req.originalUrl.startsWith('/api/auth/me');
+
+        if (!allowWhileSuspended) {
+          return res.status(403).json({
+            error:
+              block.status === 'permanently_suspended'
+                ? 'Your account has been permanently suspended following a confirmed Terms of Service violation.'
+                : 'Your account has been temporarily restricted while a security or policy violation is investigated.',
+            accountSuspended: true,
+            accountStatus: block.status,
+            policyCategory: block.suspension?.policy_category,
+          });
+        }
+      }
+    }
 
     // Cross-tenant custom domain boundary check
     const rawHost = (req.headers['x-vertex-domain'] as string) || (req.headers['x-forwarded-host'] as string) || req.headers.host || '';

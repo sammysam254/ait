@@ -90,6 +90,26 @@ export class EnrollmentService {
       return { success: false, error: 'Invalid or unrecognized enrollment token.' };
     }
 
+    // Trust & Safety Gate: Block suspended organizations from enrolling new agents
+    const { AccountSuspensionService } = require('./trustSafety/AccountSuspensionService');
+    const { SecurityEventService } = require('./trustSafety/SecurityEventService');
+    const block = AccountSuspensionService.isAccountBlocked(undefined, orgId);
+    if (block.blocked) {
+      SecurityEventService.emitAsync({
+        event_type: 'suspension_evasion_detected',
+        organization_id: orgId,
+        ip_address: hostInfo.ipAddress,
+        source: 'agent_enrollment_api',
+        severity: 'high',
+        details: {
+          computerName: hostInfo.computerName,
+          computer_fingerprint: `${hostInfo.computerName}:${hostInfo.osVersion || ''}:${hostInfo.arch || ''}`.toLowerCase(),
+          direct_evidence: true,
+        },
+      });
+      return { success: false, error: 'Account is suspended. New agent enrollment is disabled.' };
+    }
+
     // Ensure organization exists in inMemoryDb
     let org = inMemoryDb.organizations.get(orgId);
     if (!org) {

@@ -2,6 +2,8 @@ import { Router, Request, Response } from 'express';
 import { authenticate } from '../middleware/auth';
 import { EnrollmentService } from '../services/enrollmentService';
 import { inMemoryDb } from '../database/supabaseClient';
+import { AccountSuspensionService } from '../services/trustSafety/AccountSuspensionService';
+import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
 
 const router = Router();
 
@@ -46,7 +48,24 @@ router.post('/:id/heartbeat', (req: Request, res: Response) => {
   }
 
   if (agent.status === 'revoked') {
+    SecurityEventService.emitAsync({
+      event_type: 'revoked_agent_reuse',
+      organization_id: agent.organization_id,
+      agent_id: agent.id,
+      ip_address: (req.headers['x-forwarded-for'] as string)?.split(',')[0].trim() || req.socket.remoteAddress,
+      source: 'agent_heartbeat_api',
+      severity: 'high',
+      details: {
+        auth_token_hash: agent.auth_token_hash,
+        direct_evidence: true,
+      },
+    });
     return res.status(403).json({ error: 'Agent has been revoked.' });
+  }
+
+  const orgBlock = AccountSuspensionService.isAccountBlocked(undefined, agent.organization_id);
+  if (orgBlock.blocked) {
+    return res.status(403).json({ error: 'Organization account is suspended.' });
   }
 
   agent.status = 'online';
