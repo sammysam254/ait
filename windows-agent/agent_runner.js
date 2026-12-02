@@ -1036,6 +1036,7 @@ async function handleMessage(msg) {
         }
         safeRequestKeyframe(targetSerial);
         startStream(deviceId, targetSerial);
+        activeStreams.get(targetSerial)?.ensureAudio?.();
       }
       break;
     }
@@ -1065,7 +1066,8 @@ async function handleMessage(msg) {
       const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
       if (targetSerial) {
         streamingToCloud.delete(targetSerial);
-        console.log(`[StreamBridge] ⏸️ 0 viewers — paused cloud upload (local scrcpy warm) for: ${targetSerial}`);
+        activeStreams.get(targetSerial)?.stopAudio?.();
+        console.log(`[StreamBridge] ⏸️ 0 viewers — paused cloud upload & audio (video/control warm) for: ${targetSerial}`);
       }
       break;
     }
@@ -1307,6 +1309,19 @@ function startStream(deviceId, targetSerial) {
       }
       // Purge random binary on stream teardown
       execFile(adbPath, ['-s', serial, 'shell', `rm -f ${remoteJarPath} 2>/dev/null || true`], () => {});
+    },
+    ensureAudio: () => {
+      if (active && streamingToCloud.has(serial) && !audioProc) {
+        startAudioPipeline();
+      }
+    },
+    stopAudio: () => {
+      if (audioProc) { try { audioProc.kill(); } catch (e) {} audioProc = null; }
+      if (audioSock) { try { audioSock.destroy(); } catch (e) {} audioSock = null; }
+      if (audioServer) { try { audioServer.close(); } catch (e) {} audioServer = null; }
+      if (audioScid) {
+        execFile(adbPath, ['-s', serial, 'reverse', '--remove', `localabstract:scrcpy_${audioScid}`], () => {});
+      }
     },
     serial,
   };
@@ -1569,9 +1584,12 @@ function startStream(deviceId, targetSerial) {
         }
       });
 
-      // ─── PIPELINE 2: Audio-only (completely independent, crash-safe) ───────────
-      // Delay 2s so video+control is fully connected before audio starts
-      setTimeout(() => startAudioPipeline(), 2000);
+      // ─── PIPELINE 2: On-demand Audio (starts only when a viewer is watching) ─
+      if (streamingToCloud.has(serial)) {
+        setTimeout(() => {
+          if (active && streamingToCloud.has(serial) && !audioProc) startAudioPipeline();
+        }, 1200);
+      }
 
     } catch (err) {
       console.error(`[StreamBridge] Video pipeline error for ${serial}:`, err.message);
@@ -1658,8 +1676,8 @@ function startStream(deviceId, targetSerial) {
         audioProc.on('exit', (code) => {
           audioProc = null;
           audioSock = null;
-          if (active) {
-            // Audio crashed → retry after 5s without touching video
+          if (active && streamingToCloud.has(serial)) {
+            // Audio crashed while viewer active → retry after 5s without touching video
             console.warn(`[Audio] scrcpy-audio exited (code: ${code}) for ${serial}. Retrying audio in 5s...`);
             setTimeout(() => startAudioPipeline(), 5000);
           }
@@ -1668,7 +1686,7 @@ function startStream(deviceId, targetSerial) {
       } catch (audioErr) {
         // Audio pipeline failed to start → retry quietly, video is unaffected
         console.warn(`[Audio] Pipeline start failed for ${serial}: ${audioErr.message}. Retrying in 8s...`);
-        if (active) setTimeout(() => startAudioPipeline(), 8000);
+        if (active && streamingToCloud.has(serial)) setTimeout(() => startAudioPipeline(), 8000);
       }
     })();
   }
@@ -1697,12 +1715,46 @@ function stopAllStreams() {
 // Device discovery & Cloud Sync
 let loggedNoDevices = false;
 let knownSerials = new Set();
+const deviceMetaCache = new Map(); // serial -> { model, manufacturer, androidVersion, screenWidth, screenHeight }
+
+async function getCachedDeviceMeta(serial) {
+  const cached = deviceMetaCache.get(serial);
+  if (cached) return cached;
+
+  let model = 'Android Phone';
+  let manufacturer = 'Generic';
+  let androidVersion = '14';
+  let screenWidth = 720;
+  let screenHeight = 1600;
+
+  try {
+    const [props, sizeOut] = await Promise.all([
+      execAdb(['-s', serial, 'shell', 'getprop'], 5000).catch(() => ''),
+      execAdb(['-s', serial, 'shell', 'wm', 'size'], 3000).catch(() => ''),
+    ]);
+    const mModel = props.match(/\[ro\.product\.model\]:\s*\[(.*?)\]/);
+    if (mModel) model = mModel[1];
+    const mMfg = props.match(/\[ro\.product\.manufacturer\]:\s*\[(.*?)\]/);
+    if (mMfg) manufacturer = mMfg[1];
+    const mVer = props.match(/\[ro\.build\.version\.release\]:\s*\[(.*?)\]/);
+    if (mVer) androidVersion = mVer[1];
+    const mSize = sizeOut.match(/Physical size:\s*(\d+)x(\d+)/) || sizeOut.match(/size:\s*(\d+)x(\d+)/);
+    if (mSize) {
+      screenWidth = parseInt(mSize[1], 10);
+      screenHeight = parseInt(mSize[2], 10);
+    }
+  } catch (e) {}
+
+  const meta = { model, manufacturer, androidVersion, screenWidth, screenHeight };
+  deviceMetaCache.set(serial, meta);
+  return meta;
+}
 
 async function discoverAndSync() {
   try {
     const raw = await execAdb(['devices', '-l']);
     const lines = raw.split('\n');
-    const devices = [];
+    const attachedSerials = [];
 
     for (const line of lines) {
       const trimmed = line.trim();
@@ -1710,47 +1762,34 @@ async function discoverAndSync() {
 
       const parts = trimmed.split(/\s+/);
       if (parts.length < 2) continue;
-
-      const serial = parts[0];
-      const state = parts[1];
-
-      if (state !== 'device') continue;
-
-      let model = 'Android Phone';
-      let manufacturer = 'Generic';
-      let androidVersion = '14';
-      let screenWidth = 720;
-      let screenHeight = 1600;
-
-      try {
-        const props = await execAdb(['-s', serial, 'shell', 'getprop'], 5000);
-        const mModel = props.match(/\[ro\.product\.model\]:\s*\[(.*?)\]/);
-        if (mModel) model = mModel[1];
-        const mMfg = props.match(/\[ro\.product\.manufacturer\]:\s*\[(.*?)\]/);
-        if (mMfg) manufacturer = mMfg[1];
-        const mVer = props.match(/\[ro\.build\.version\.release\]:\s*\[(.*?)\]/);
-        if (mVer) androidVersion = mVer[1];
-
-        const sizeOut = await execAdb(['-s', serial, 'shell', 'wm', 'size'], 3000);
-        const mSize = sizeOut.match(/Physical size:\s*(\d+)x(\d+)/) || sizeOut.match(/size:\s*(\d+)x(\d+)/);
-        if (mSize) {
-          screenWidth = parseInt(mSize[1], 10);
-          screenHeight = parseInt(mSize[2], 10);
-        }
-      } catch (e) {}
-
-      devices.push({
-        adbSerial: serial,
-        deviceName: `${manufacturer} ${model}`.trim(),
-        model,
-        manufacturer,
-        androidVersion,
-        screenWidth,
-        screenHeight,
-        connectionType: serial.includes(':') ? 'wifi' : 'usb',
-        status: 'online',
-      });
+      if (parts[1] !== 'device') continue;
+      attachedSerials.push(parts[0]);
     }
+
+    const attachedSet = new Set(attachedSerials);
+    for (const cachedSerial of Array.from(deviceMetaCache.keys())) {
+      if (!attachedSet.has(cachedSerial)) {
+        deviceMetaCache.delete(cachedSerial);
+        awakeInitializedAt.delete(cachedSerial);
+      }
+    }
+
+    const devices = await Promise.all(
+      attachedSerials.map(async (serial) => {
+        const meta = await getCachedDeviceMeta(serial);
+        return {
+          adbSerial: serial,
+          deviceName: `${meta.manufacturer} ${meta.model}`.trim(),
+          model: meta.model,
+          manufacturer: meta.manufacturer,
+          androidVersion: meta.androidVersion,
+          screenWidth: meta.screenWidth,
+          screenHeight: meta.screenHeight,
+          connectionType: serial.includes(':') ? 'wifi' : 'usb',
+          status: 'online',
+        };
+      })
+    );
 
     if (devices.length === 0) {
       if (!loggedNoDevices) {
