@@ -501,6 +501,7 @@ function sendScrcpyKeycode(sock, keycode) {
 }
 
 const awakeInitializedAt = new Map(); // serial -> timestamp
+const compactScrcpySerials = new Set(); // serials needing ultra-short cmdline (<150B) for Samsung Android 11 OMX limit
 
 async function ensureDeviceAwake(serial) {
   const now = Date.now();
@@ -1546,25 +1547,25 @@ function startStream(deviceId, targetSerial) {
 
       server.on('error', (err) => console.error(`[StreamBridge] Video server error for ${serial}:`, err.message));
 
-      // Scrcpy: video + control ONLY — 720p @ 900kbps for ultra-low latency & smooth playback
-      scrcpyProc = spawn(adbPath, [
+      // Keep cmdline well under 256 bytes (Samsung Android 11 OMX crashes with SIGABRT if /proc/self/cmdline > 256B)
+      const scrcpyArgs = [
         '-s', serial, 'shell',
         `CLASSPATH=${remoteJarPath}`,
         'app_process', '/', 'com.genymobile.scrcpy.Server',
         '3.3.4',
         `scid=${scid}`,
-        'log_level=info',
         'cleanup=false',
-        'max_size=720',
-        'video_bit_rate=1100000',
-        'max_fps=60',
-        'stay_awake=true',
-        'control=true',
         'audio=false',
-        'video_codec_options=i-frame-interval:int=1,repeat-previous-frame-after:long=250000',
-        'downsize_on_error=true',
-      ]);
+        'max_size=720',
+        'max_fps=60',
+        'video_bit_rate=1100000',
+      ];
+      if (!compactScrcpySerials.has(serial)) {
+        scrcpyArgs.push('video_codec_options=i-frame-interval=1,repeat-previous-frame-after:long=250000');
+      }
+      scrcpyProc = spawn(adbPath, scrcpyArgs);
 
+      let sawStackCorruption = false;
       scrcpyProc.stdout.on('data', (d) => {
         const text = d.toString().trim();
         if (text.includes('Device:') || text.includes('ERROR') || text.includes('WARN')) {
@@ -1573,10 +1574,17 @@ function startStream(deviceId, targetSerial) {
       });
       scrcpyProc.stderr.on('data', (d) => {
         const text = d.toString().trim();
-        if (text) console.warn('[scrcpy-video err]', text);
+        if (text) {
+          if (text.includes('stack corruption')) sawStackCorruption = true;
+          console.warn('[scrcpy-video err]', text);
+        }
       });
       scrcpyProc.on('error', (err) => console.error(`[StreamBridge] Video scrcpy error for ${serial}:`, err.message));
       scrcpyProc.on('exit', (code) => {
+        if (code === 134 || sawStackCorruption) {
+          compactScrcpySerials.add(serial);
+          console.warn(`[StreamBridge] Switching ${serial} to ultra-short scrcpy cmdline (Samsung Android 11 256B OMX guard).`);
+        }
         console.warn(`[StreamBridge] Video scrcpy exited for ${serial} (code: ${code}). Stopping cleanly and restarting in 1.5s...`);
         if (active) {
           try { streamObj.stop(); } catch (e) {}
