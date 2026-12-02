@@ -217,10 +217,91 @@ class InMemoryDatabase {
   auditLogs: AuditLog[] = [];
 
   private dbFilePath = process.env.VERTEX_DATA_PATH || path.join(process.cwd(), 'data', 'vertex_state.json');
+  private saveTimer: NodeJS.Timeout | null = null;
+  private isWriting = false;
+  private pendingWrite = false;
 
   constructor() {
     this.seedSuperAdmin();
     this.load();
+  }
+
+  private buildStateJson(): string {
+    const data = {
+      profiles: Object.fromEntries(this.profiles),
+      organizations: Object.fromEntries(this.organizations),
+      agents: Object.fromEntries(this.agents),
+      enrollmentTokens: Object.fromEntries(this.enrollmentTokens),
+      devices: Object.fromEntries(this.devices),
+      deviceShares: Object.fromEntries(this.deviceShares),
+      assignedUsers: Object.fromEntries(this.assignedUsers),
+      deviceAssignments: Object.fromEntries(this.deviceAssignments),
+      invitations: Object.fromEntries(this.invitations),
+      organizationDomains: Object.fromEntries(this.organizationDomains),
+      auditLogs: this.auditLogs.slice(0, 500),
+    };
+    return JSON.stringify(data);
+  }
+
+  private async flushAsync(): Promise<void> {
+    if (this.isWriting) {
+      this.pendingWrite = true;
+      return;
+    }
+    this.isWriting = true;
+    try {
+      const dir = path.dirname(this.dbFilePath);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const payload = this.buildStateJson();
+      const tmpPath = `${this.dbFilePath}.tmp`;
+      await fs.promises.writeFile(tmpPath, payload, 'utf8');
+      await fs.promises.rename(tmpPath, this.dbFilePath);
+      console.log(`[Database] Persistent state saved to ${this.dbFilePath} (${this.assignedUsers.size} workers, ${this.deviceAssignments.size} assignments, ${this.devices.size} devices)`);
+    } catch (err: any) {
+      console.error('[Database] CRITICAL: State file save error:', err.message);
+    } finally {
+      this.isWriting = false;
+      if (this.pendingWrite) {
+        this.pendingWrite = false;
+        void this.flushAsync();
+      }
+    }
+  }
+
+  /**
+   * Schedules an asynchronous, debounced write so frequent state updates never block the event loop.
+   */
+  save() {
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushAsync();
+    }, 1500);
+    if (typeof this.saveTimer.unref === 'function') {
+      this.saveTimer.unref();
+    }
+  }
+
+  /**
+   * Synchronously flushes any pending state to disk (used on graceful shutdown).
+   */
+  flushSync() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    try {
+      const dir = path.dirname(this.dbFilePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const tmpPath = `${this.dbFilePath}.tmp`;
+      fs.writeFileSync(tmpPath, this.buildStateJson(), 'utf8');
+      fs.renameSync(tmpPath, this.dbFilePath);
+      console.log(`[Database] Flushed persistent state to ${this.dbFilePath} (${this.devices.size} devices)`);
+    } catch (err: any) {
+      console.error('[Database] CRITICAL: State file flush error:', err.message);
+    }
   }
 
   load() {
@@ -263,32 +344,6 @@ class InMemoryDatabase {
       }
     } catch (err: any) {
       console.warn('[Database] State file load warning:', err.message);
-    }
-  }
-
-  save() {
-    try {
-      const dir = path.dirname(this.dbFilePath);
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true });
-      }
-      const data = {
-        profiles: Object.fromEntries(this.profiles),
-        organizations: Object.fromEntries(this.organizations),
-        agents: Object.fromEntries(this.agents),
-        enrollmentTokens: Object.fromEntries(this.enrollmentTokens),
-        devices: Object.fromEntries(this.devices),
-        deviceShares: Object.fromEntries(this.deviceShares),
-        assignedUsers: Object.fromEntries(this.assignedUsers),
-        deviceAssignments: Object.fromEntries(this.deviceAssignments),
-        invitations: Object.fromEntries(this.invitations),
-        organizationDomains: Object.fromEntries(this.organizationDomains),
-        auditLogs: this.auditLogs.slice(0, 500),
-      };
-      fs.writeFileSync(this.dbFilePath, JSON.stringify(data, null, 2), 'utf8');
-      console.log(`[Database] Persistent state saved to ${this.dbFilePath} (${this.assignedUsers.size} workers, ${this.deviceAssignments.size} assignments, ${this.devices.size} devices)`);
-    } catch (err: any) {
-      console.error('[Database] CRITICAL: State file save error:', err.message);
     }
   }
 

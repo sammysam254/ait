@@ -511,6 +511,9 @@ class TrustSafetyStore {
 
   private filePath: string;
   private persistDisabled = false;
+  private saveTimer: NodeJS.Timeout | null = null;
+  private isWriting = false;
+  private pendingWrite = false;
 
   constructor() {
     this.filePath = process.env.TRUST_SAFETY_DATA_PATH || path.join(process.cwd(), 'data', 'trust_safety_state.json');
@@ -529,6 +532,11 @@ class TrustSafetyStore {
   }
 
   resetForTesting() {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.pendingWrite = false;
     this.violationRules.clear();
     this.securityEvents = [];
     this.violationCases.clear();
@@ -587,31 +595,83 @@ class TrustSafetyStore {
     }
   }
 
+  private buildPayloadJson(): string {
+    const payload = {
+      violationRules: Object.fromEntries(this.violationRules),
+      securityEvents: this.securityEvents.slice(0, 5000),
+      violationCases: Object.fromEntries(this.violationCases),
+      violationEvidence: this.violationEvidence.slice(0, 5000),
+      violationScores: this.violationScores.slice(0, 5000),
+      enforcementActions: Object.fromEntries(this.enforcementActions),
+      accountSuspensions: Object.fromEntries(this.accountSuspensions),
+      accountWarnings: this.accountWarnings.slice(0, 2000),
+      securityAlerts: Object.fromEntries(this.securityAlerts),
+      appealRequests: Object.fromEntries(this.appealRequests),
+      appealDecisions: this.appealDecisions.slice(0, 2000),
+      agentRevocations: this.agentRevocations.slice(0, 2000),
+      securityAuditLogs: this.securityAuditLogs.slice(0, 5000),
+      customerNotifications: this.customerNotifications.slice(0, 2000),
+      policyConfig: this.policyConfig,
+    };
+    return JSON.stringify(payload);
+  }
+
+  private async flushAsync(): Promise<void> {
+    if (this.persistDisabled) return;
+    if (this.isWriting) {
+      this.pendingWrite = true;
+      return;
+    }
+    this.isWriting = true;
+    try {
+      const dir = path.dirname(this.filePath);
+      await fs.promises.mkdir(dir, { recursive: true });
+      const tmpPath = `${this.filePath}.tmp`;
+      await fs.promises.writeFile(tmpPath, this.buildPayloadJson(), 'utf8');
+      await fs.promises.rename(tmpPath, this.filePath);
+    } catch (err: any) {
+      console.error('[TrustSafetyStore] Save error:', err.message);
+    } finally {
+      this.isWriting = false;
+      if (this.pendingWrite) {
+        this.pendingWrite = false;
+        void this.flushAsync();
+      }
+    }
+  }
+
+  /**
+   * Schedules a non-blocking debounced async save so Trust & Safety logging never stalls streams.
+   */
   save() {
     if (this.persistDisabled) return;
+    if (this.saveTimer) return;
+    this.saveTimer = setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushAsync();
+    }, 1000);
+    if (typeof this.saveTimer.unref === 'function') {
+      this.saveTimer.unref();
+    }
+  }
+
+  /**
+   * Synchronously flushes any pending Trust & Safety state on clean shutdown.
+   */
+  flushSync() {
+    if (this.persistDisabled) return;
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
     try {
       const dir = path.dirname(this.filePath);
       if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-      const payload = {
-        violationRules: Object.fromEntries(this.violationRules),
-        securityEvents: this.securityEvents.slice(0, 5000),
-        violationCases: Object.fromEntries(this.violationCases),
-        violationEvidence: this.violationEvidence.slice(0, 5000),
-        violationScores: this.violationScores.slice(0, 5000),
-        enforcementActions: Object.fromEntries(this.enforcementActions),
-        accountSuspensions: Object.fromEntries(this.accountSuspensions),
-        accountWarnings: this.accountWarnings.slice(0, 2000),
-        securityAlerts: Object.fromEntries(this.securityAlerts),
-        appealRequests: Object.fromEntries(this.appealRequests),
-        appealDecisions: this.appealDecisions.slice(0, 2000),
-        agentRevocations: this.agentRevocations.slice(0, 2000),
-        securityAuditLogs: this.securityAuditLogs.slice(0, 5000),
-        customerNotifications: this.customerNotifications.slice(0, 2000),
-        policyConfig: this.policyConfig,
-      };
-      fs.writeFileSync(this.filePath, JSON.stringify(payload, null, 2), 'utf8');
+      const tmpPath = `${this.filePath}.tmp`;
+      fs.writeFileSync(tmpPath, this.buildPayloadJson(), 'utf8');
+      fs.renameSync(tmpPath, this.filePath);
     } catch (err: any) {
-      console.error('[TrustSafetyStore] Save error:', err.message);
+      console.error('[TrustSafetyStore] Flush error:', err.message);
     }
   }
 

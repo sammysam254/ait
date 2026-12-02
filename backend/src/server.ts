@@ -4,6 +4,8 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { config } from './config';
 import { SignalingServer } from './websocket/signalingServer';
+import { inMemoryDb } from './database/supabaseClient';
+import { trustSafetyStore } from './database/trustSafetyStore';
 
 // Routes
 import authRoutes from './routes/authRoutes';
@@ -160,5 +162,18 @@ server.listen(config.port, () => {
   console.log(`🔒 Multi-tenant isolation active`);
   console.log(`=======================================================`);
 });
+
+function gracefulShutdown(signal: string) {
+  console.log(`[Server] Received ${signal}, flushing persistent state...`);
+  inMemoryDb.flushSync();
+  trustSafetyStore.flushSync();
+  server.close(() => {
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(0), 2000).unref();
+}
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 
 export { app, server, signalingServer };

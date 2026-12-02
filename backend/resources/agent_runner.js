@@ -931,7 +931,9 @@ function connectWebSocket() {
   }
 
   const wsProto = config.backendUrl.startsWith('https') ? 'wss:' : 'ws:';
-  const host = config.backendUrl.replace(/^https?:\/\//, '');
+  const baseHost = config.backendUrl.replace(/^https?:\/\//, '');
+  // Bypass Cloudflare proxy hop for low-latency streaming when using api.vertext.online; fall back on failures
+  const host = (baseHost === 'api.vertext.online' && consecutiveWsFailures < 2) ? 'api-streams.vertext.online' : baseHost;
   const wsUrl = `${wsProto}//${host}/ws?token=${encodeURIComponent(config.agentAuthToken)}&type=agent`;
 
   console.log(`[StreamBridge] Connecting to Cloud Signaling: ${wsProto}//${host}/ws...`);
@@ -1405,8 +1407,8 @@ function startStream(deviceId, targetSerial) {
             framesSent++;
           } else {
             if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
-              // 1MB buffer ceiling: smoothly handles high-res bursts without stalling
-              if (ws.bufferedAmount <= 1024 * 1024) {
+              // 256KB buffer ceiling: drop stale P-frames early instead of accumulating multi-second queue lag
+              if (ws.bufferedAmount <= 256 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
@@ -1888,10 +1890,10 @@ async function sendHeartbeat() {
 }
 
 // Start agent
-console.log('[Agent] Initializing background polling loops (Device discovery every 3s)...');
+console.log('[Agent] Initializing background polling loops (Device discovery every 5s)...');
 connectWebSocket();
 discoverAndSync();
-setInterval(discoverAndSync, 3000);
+setInterval(discoverAndSync, 5000);
 setInterval(sendHeartbeat, 10000);
 
 console.log('===============================================================================');

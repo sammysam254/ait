@@ -10,6 +10,27 @@ import { DeviceAntiDetectionService } from '../services/deviceAntiDetectionServi
 import { AccountSuspensionService } from '../services/trustSafety/AccountSuspensionService';
 import { AgentRevocationService } from '../services/trustSafety/AgentRevocationService';
 import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
+import { SubscriptionService } from '../services/subscriptionService';
+
+interface DeviceRoom {
+  agent?: ClientSession;
+  viewers: Set<ClientSession>;
+  lastHeader?: Buffer;
+  altId?: string | null;
+}
+
+function isH264ConfigOrKeyframe(buf: Buffer): { isConfig: boolean; isCritical: boolean } {
+  if (buf.length < 5) return { isConfig: false, isCritical: false };
+  let nalType = -1;
+  if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x00 && buf[3] === 0x01) {
+    nalType = buf[4] & 0x1f;
+  } else if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01) {
+    nalType = buf[3] & 0x1f;
+  }
+  const isConfig = nalType === 7 || nalType === 8;
+  const isCritical = isConfig || nalType === 5;
+  return { isConfig, isCritical };
+}
 
 interface ClientSession {
   ws: WebSocket;
@@ -28,8 +49,9 @@ interface ClientSession {
 export class SignalingServer {
   public static instance: SignalingServer | null = null;
   private wss: WebSocketServer;
-  private deviceRooms: Map<string, { agent?: ClientSession; viewers: Set<ClientSession>; lastHeader?: Buffer }> = new Map();
+  private deviceRooms: Map<string, DeviceRoom> = new Map();
   private connectedAgents: Set<ClientSession> = new Set();
+  private serialToDeviceId: Map<string, string> = new Map();
 
   constructor(server: HttpServer) {
     SignalingServer.instance = this;
@@ -308,11 +330,47 @@ export class SignalingServer {
     }, 8000);
   }
 
-  private getRoom(deviceId: string) {
-    if (!this.deviceRooms.has(deviceId)) {
-      this.deviceRooms.set(deviceId, { viewers: new Set() });
+  private getRoom(deviceId: string): DeviceRoom {
+    let room = this.deviceRooms.get(deviceId);
+    if (!room) {
+      room = { viewers: new Set() };
+      this.deviceRooms.set(deviceId, room);
     }
-    return this.deviceRooms.get(deviceId)!;
+    return room;
+  }
+
+  private resolveAltDeviceId(targetDeviceId: string, room: DeviceRoom): string | null {
+    if (room.altId !== undefined) return room.altId;
+    let dev = inMemoryDb.devices.get(targetDeviceId);
+    if (!dev) {
+      const mappedId = this.serialToDeviceId.get(targetDeviceId);
+      if (mappedId) dev = inMemoryDb.devices.get(mappedId);
+    }
+    if (!dev) {
+      for (const candidate of inMemoryDb.devices.values()) {
+        if (candidate.adb_serial === targetDeviceId) {
+          dev = candidate;
+          this.serialToDeviceId.set(candidate.adb_serial, candidate.id);
+          break;
+        }
+      }
+    } else if (dev.adb_serial) {
+      this.serialToDeviceId.set(dev.adb_serial, dev.id);
+    }
+    const altId = dev ? (dev.id === targetDeviceId ? dev.adb_serial : dev.id) : null;
+    if (altId) {
+      room.altId = altId;
+    }
+    return altId || null;
+  }
+
+  private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean) {
+    if (viewer.ws.readyState !== WebSocket.OPEN) return;
+    const buffered = viewer.ws.bufferedAmount;
+    if (isAudio && buffered > 64 * 1024) return;
+    if (!isAudio && !isCritical && buffered > 128 * 1024) return;
+    if (!isAudio && isCritical && buffered > 512 * 1024) return;
+    viewer.ws.send(payload);
   }
 
   private handleAgentConnection(session: ClientSession) {
@@ -343,43 +401,39 @@ export class SignalingServer {
 
           if (!targetDeviceId) return;
 
-          // Detect SPS / PPS keyframe config headers
-          const isConfig = (videoPayload.length >= 5 &&
-            ((videoPayload[0] === 0x00 && videoPayload[1] === 0x00 && videoPayload[2] === 0x00 && videoPayload[3] === 0x01 && (videoPayload[4] & 0x1f) === 7) ||
-             (videoPayload[0] === 0x00 && videoPayload[1] === 0x00 && videoPayload[2] === 0x01 && (videoPayload[3] & 0x1f) === 7)));
+          // Detect SPS / PPS config headers and IDR keyframes (zero-allocation hot path)
+          const { isConfig, isCritical } = isH264ConfigOrKeyframe(videoPayload);
 
-          const dev = inMemoryDb.devices.get(targetDeviceId) || Array.from(inMemoryDb.devices.values()).find(d => d.adb_serial === targetDeviceId);
           const room = this.getRoom(targetDeviceId);
           room.agent = session;
           if (isConfig) {
             room.lastHeader = videoPayload;
           }
 
-          // If device has an alias (e.g. adb_serial vs UUID), cache and track both rooms
-          const altDeviceId = dev ? (dev.id === targetDeviceId ? dev.adb_serial : dev.id) : null;
-          if (altDeviceId) {
-            const altRoom = this.getRoom(altDeviceId);
+          // Resolve device alias (UUID <-> adb_serial) via O(1) room cache
+          const altDeviceId = this.resolveAltDeviceId(targetDeviceId, room);
+          const altRoom = altDeviceId ? this.getRoom(altDeviceId) : null;
+          if (altRoom) {
             altRoom.agent = session;
             if (isConfig) {
               altRoom.lastHeader = videoPayload;
             }
           }
 
-          // Strict isolated routing: Deliver to viewers watching this target device (under UUID or Serial)
-          const allViewers = new Set<ClientSession>(room.viewers);
-          if (altDeviceId) {
-            const altRoom = this.getRoom(altDeviceId);
-            for (const v of altRoom.viewers) allViewers.add(v);
-          }
+          const hasRoomViewers = room.viewers.size > 0;
+          const hasAltViewers = !!(altRoom && altRoom.viewers.size > 0);
+          if (!hasRoomViewers && !hasAltViewers) return;
 
-          if (allViewers.size > 0) {
-            const isAudio = videoPayload.length > 4 && videoPayload[0] === 0x41 && videoPayload[1] === 0x55 && videoPayload[2] === 0x44 && videoPayload[3] === 0x3a;
-            for (const viewer of allViewers) {
-              if (viewer.ws.readyState === WebSocket.OPEN) {
-                if (isAudio && viewer.ws.bufferedAmount > 128 * 1024) continue;
-                if (!isConfig && !isAudio && viewer.ws.bufferedAmount > 512 * 1024) continue;
-                viewer.ws.send(videoPayload);
-              }
+          const isAudio = videoPayload.length > 4 && videoPayload[0] === 0x41 && videoPayload[1] === 0x55 && videoPayload[2] === 0x44 && videoPayload[3] === 0x3a;
+          if (hasRoomViewers) {
+            for (const viewer of room.viewers) {
+              this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical);
+            }
+          }
+          if (hasAltViewers && altRoom) {
+            for (const viewer of altRoom.viewers) {
+              if (hasRoomViewers && room.viewers.has(viewer)) continue;
+              this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical);
             }
           }
           return;
@@ -548,7 +602,6 @@ export class SignalingServer {
 
     // STRICT SUBSCRIPTION ENFORCEMENT: Block streams if customer's subscription or trial is expired
     const targetOrgId = dev?.organization_id || session.organizationId;
-    const { SubscriptionService } = require('../services/subscriptionService');
     const subCheck = SubscriptionService.isSubscriptionActive(targetOrgId);
 
     if (!subCheck.active && session.role !== 'admin' && session.userId !== '11111111-1111-1111-1111-111111111111') {

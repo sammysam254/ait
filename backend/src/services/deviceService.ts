@@ -7,6 +7,7 @@ import { EmergencyAntiDetectionService } from './emergencyAntiDetectionService';
 import { PerformanceOptimizationService } from './performanceOptimizationService';
 
 const VERTEX_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8';
+const LAST_SYNC_SAVE_AT = new Map<string, number>();
 
 export class DeviceService {
   /**
@@ -229,6 +230,7 @@ export class DeviceService {
   ): Device[] {
     const registered: Device[] = [];
     const detectedSerials = new Set(detectedDevices.map(d => d.adbSerial));
+    let hasStructuralChange = false;
 
     for (const d of detectedDevices) {
       // Remove this physical device from any previous customer/organization if it was re-enrolled under a new customer
@@ -237,6 +239,7 @@ export class DeviceService {
         if (dev.adb_serial === d.adbSerial && dev.organization_id !== organizationId) {
           staleDeviceIds.add(devId);
           inMemoryDb.devices.delete(devId);
+          hasStructuralChange = true;
         }
       }
       if (staleDeviceIds.size > 0) {
@@ -257,23 +260,29 @@ export class DeviceService {
       for (const dev of inMemoryDb.devices.values()) {
         if (dev.organization_id === organizationId && dev.adb_serial === d.adbSerial) {
           existing = dev;
-          existing.agent_id = agentId;
+          if (existing.agent_id !== agentId) {
+            existing.agent_id = agentId;
+            hasStructuralChange = true;
+          }
           break;
         }
       }
 
       if (existing) {
-        existing.status = d.status || 'online';
-        existing.last_seen = new Date().toISOString();
-        if (d.deviceName) existing.device_name = d.deviceName;
-        if (d.model) existing.model = d.model;
-        if (d.manufacturer) existing.manufacturer = d.manufacturer;
-        if (d.androidVersion) existing.android_version = d.androidVersion;
-        if (d.screenWidth) existing.screen_width = d.screenWidth;
-        if (d.screenHeight) existing.screen_height = d.screenHeight;
-        existing.updated_at = new Date().toISOString();
+        const nextStatus = d.status || 'online';
+        if (existing.status !== nextStatus) { existing.status = nextStatus; hasStructuralChange = true; }
+        if (d.deviceName && existing.device_name !== d.deviceName) { existing.device_name = d.deviceName; hasStructuralChange = true; }
+        if (d.model && existing.model !== d.model) { existing.model = d.model; hasStructuralChange = true; }
+        if (d.manufacturer && existing.manufacturer !== d.manufacturer) { existing.manufacturer = d.manufacturer; hasStructuralChange = true; }
+        if (d.androidVersion && existing.android_version !== d.androidVersion) { existing.android_version = d.androidVersion; hasStructuralChange = true; }
+        if (d.screenWidth && existing.screen_width !== d.screenWidth) { existing.screen_width = d.screenWidth; hasStructuralChange = true; }
+        if (d.screenHeight && existing.screen_height !== d.screenHeight) { existing.screen_height = d.screenHeight; hasStructuralChange = true; }
+        const nowIso = new Date().toISOString();
+        existing.last_seen = nowIso;
+        existing.updated_at = nowIso;
         registered.push(existing);
       } else {
+        hasStructuralChange = true;
         const stableId = uuidv5(`${organizationId}:${d.adbSerial}`, VERTEX_NAMESPACE);
         const newDevice: Device = {
           id: stableId,
@@ -331,11 +340,17 @@ export class DeviceService {
         if (dev.status !== 'offline') {
           dev.status = 'offline';
           dev.updated_at = new Date().toISOString();
+          hasStructuralChange = true;
         }
       }
     }
 
-    inMemoryDb.save();
+    const nowMs = Date.now();
+    const lastSavedMs = LAST_SYNC_SAVE_AT.get(agentId) || 0;
+    if (hasStructuralChange || nowMs - lastSavedMs >= 60_000) {
+      LAST_SYNC_SAVE_AT.set(agentId, nowMs);
+      inMemoryDb.save();
+    }
 
     return registered;
   }
