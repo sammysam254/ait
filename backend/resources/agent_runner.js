@@ -226,7 +226,7 @@ const lastResetVideoTime = new Map(); // serial -> timestamp (strictly throttled
 function safeRequestKeyframe(serial) {
   const now = Date.now();
   const last = lastResetVideoTime.get(serial) || 0;
-  if (now - last < 4000) return; // Strict 4s cooldown protects hardware MediaCodec from crashing
+  if (now - last < 1500) return; // 1.5s cooldown keeps recovery fast while protecting MediaCodec
   lastResetVideoTime.set(serial, now);
   const ctrl = controlSockets.get(serial);
   if (ctrl && !ctrl.destroyed) {
@@ -500,55 +500,45 @@ function sendScrcpyKeycode(sock, keycode) {
   }
 }
 
+const awakeInitializedAt = new Map(); // serial -> timestamp
+
 async function ensureDeviceAwake(serial) {
+  const now = Date.now();
+  const prev = awakeInitializedAt.get(serial) || 0;
+  if (now - prev < 300000) return; // Run once every 5 min instead of spawning 22 adb processes on every stream start
+  awakeInitializedAt.set(serial, now);
   try {
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global stay_on_while_plugged_in 3'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'svc power stayon true'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'input keyevent 224'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'wm dismiss-keyguard'], () => {});
-
-    // BULLETPROOF ANTI-DETECTION: Zero out accessibility completely (Stops survey app bans)
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure accessibility_enabled 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure enabled_accessibility_services null'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure accessibility_shortcut_target_service null'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure accessibility_button_target_component null'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure accessibility_display_magnification_enabled 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure high_text_contrast_enabled 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure accessibility_large_pointer_icon 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure speak_password 0'], () => {});
-
-    // Stealth flags: hide developer options from Settings app & clear debugging banners
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global development_settings_enabled 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global adb_notify 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put system pointer_location 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put system show_touches 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure mock_location 0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global hide_error_dialogs 1'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put system screen_off_timeout 600000'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'dumpsys battery reset 2>/dev/null || true'], () => {});
-
-    // ═══ DEEP STEALTH: Animation scales MUST be 1.0 — fraud SDKs flag value 0 as bot/dev environment ═══
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global window_animation_scale 1.0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global transition_animation_scale 1.0'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global animator_duration_scale 1.0'], () => {});
-
-    // ═══ DEEP STEALTH: Ensure native GPS+Network location (removes "no location" bot fingerprint) ═══
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure location_providers_allowed gps,network'], () => {});
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put secure location_mode 3'], () => {});
-
-    // ═══ DEEP STEALTH: Suppress any USB debugging notification badge (extra hardening) ═══
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global adb_notify 0'], () => {});
-
-    // ═══ DEEP STEALTH: Disable WiFi scanning / BT scanning notifications visible to apps ═══
-    execFile(adbPath, ['-s', serial, 'shell', 'settings put global wifi_scan_always_enabled 0'], () => {});
-
-    // ═══ PURGE: Wipe ALL legacy static jar names AND any scrcpy traces from /data/local/tmp ═══
-    // This removes the old .sys_framework_res.jar AND any other pattern used in past sessions
-    execFile(adbPath, ['-s', serial, 'shell',
-      'rm -f /data/local/tmp/scrcpy-server* /data/local/tmp/scrcpy* /data/local/tmp/*.apk' +
-      ' /data/local/tmp/.sys_framework_res.jar /data/local/tmp/.sys_*.jar' +
-      ' /data/local/tmp/.framework*.jar /data/local/tmp/server.jar 2>/dev/null; true'
-    ], () => {});
+    const batchedShellCmd =
+      'settings put global stay_on_while_plugged_in 3; ' +
+      'svc power stayon true; ' +
+      'input keyevent 224; ' +
+      'wm dismiss-keyguard; ' +
+      'settings put secure accessibility_enabled 0; ' +
+      'settings put secure enabled_accessibility_services null; ' +
+      'settings put secure accessibility_shortcut_target_service null; ' +
+      'settings put secure accessibility_button_target_component null; ' +
+      'settings put secure accessibility_display_magnification_enabled 0; ' +
+      'settings put secure high_text_contrast_enabled 0; ' +
+      'settings put secure accessibility_large_pointer_icon 0; ' +
+      'settings put secure speak_password 0; ' +
+      'settings put global development_settings_enabled 0; ' +
+      'settings put global adb_notify 0; ' +
+      'settings put system pointer_location 0; ' +
+      'settings put system show_touches 0; ' +
+      'settings put secure mock_location 0; ' +
+      'settings put global hide_error_dialogs 1; ' +
+      'settings put system screen_off_timeout 600000; ' +
+      'dumpsys battery reset 2>/dev/null || true; ' +
+      'settings put global window_animation_scale 1.0; ' +
+      'settings put global transition_animation_scale 1.0; ' +
+      'settings put global animator_duration_scale 1.0; ' +
+      'settings put secure location_providers_allowed gps,network; ' +
+      'settings put secure location_mode 3; ' +
+      'settings put global wifi_scan_always_enabled 0; ' +
+      'rm -f /data/local/tmp/scrcpy-server* /data/local/tmp/scrcpy* /data/local/tmp/*.apk ' +
+      '/data/local/tmp/.sys_framework_res.jar /data/local/tmp/.sys_*.jar ' +
+      '/data/local/tmp/.framework*.jar /data/local/tmp/server.jar 2>/dev/null; true';
+    execFile(adbPath, ['-s', serial, 'shell', batchedShellCmd], () => {});
   } catch (e) {}
 }
 
@@ -618,21 +608,15 @@ async function injectInput(serial, action, data) {
           sendScrcpyScroll(sock, x, y, targetW, targetH, data.hScroll || 0, data.vScroll || 0);
           return true;
         case 'tap': {
-          // ═══ STEALTH: Randomized pre-down approach delay (5-25ms) + variable dwell — looks fully organic ═══
-          const preDelay = Math.floor(5 + Math.random() * 20); // simulate finger approaching screen
-          const tapDwell = Math.floor(60 + Math.random() * 60); // 60-120ms natural human dwell
+          // Instant contact with brief natural human dwell (25-45ms)
+          const tapDwell = Math.floor(25 + Math.random() * 20);
+          sendScrcpyTouch(sock, 0, x, y, targetW, targetH); // ACTION_DOWN immediately
           setTimeout(() => {
-            const s0 = controlSockets.get(serial);
-            if (s0 && !s0.destroyed) {
-              sendScrcpyTouch(s0, 0, x, y, targetW, targetH); // ACTION_DOWN
-              setTimeout(() => {
-                const s = controlSockets.get(serial);
-                if (s && !s.destroyed) {
-                  sendScrcpyTouch(s, 1, x, y, targetW, targetH); // ACTION_UP
-                }
-              }, tapDwell);
+            const s = controlSockets.get(serial);
+            if (s && !s.destroyed) {
+              sendScrcpyTouch(s, 1, x, y, targetW, targetH); // ACTION_UP
             }
-          }, preDelay);
+          }, tapDwell);
           return true;
         }
         case 'text':
@@ -1066,9 +1050,11 @@ async function handleMessage(msg) {
         if (cached && ws && ws.readyState === 1) {
           const targetDevId = serialToActiveDeviceId.get(targetSerial) || deviceId;
           try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), cached])); } catch (e) {}
-        } else {
-          // If no keyframe cached, safely request one without hammering MediaCodec
-          safeRequestKeyframe(targetSerial);
+        }
+        // Always request a fresh IDR keyframe (even when cached exists) and ensure scrcpy is running
+        safeRequestKeyframe(targetSerial);
+        if (!activeStreams.has(targetSerial)) {
+          startStream(deviceId, targetSerial);
         }
       }
       break;
@@ -1560,7 +1546,7 @@ function startStream(deviceId, targetSerial) {
         'stay_awake=true',
         'control=true',
         'audio=false',
-        'video_codec_options=i-frame-interval:int=2',
+        'video_codec_options=i-frame-interval:int=1,repeat-previous-frame-after:long=250000',
         'downsize_on_error=true',
       ]);
 

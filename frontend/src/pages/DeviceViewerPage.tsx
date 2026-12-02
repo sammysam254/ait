@@ -219,6 +219,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
+  const viewportWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const jmuxerRef = useRef<any>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -637,7 +639,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       streamPoller = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           const now = performance.now();
-          if (now - lastFrameTimeRef.current > 1200) {
+          if (now - lastFrameTimeRef.current > 2000) {
             if (videoRef.current && videoRef.current.paused) {
               videoRef.current.play().catch(() => { });
             }
@@ -645,7 +647,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             try { ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId })); } catch (e) { }
           }
         }
-      }, 1200);
+      }, 2000);
     };
 
     const lastFrameTimeRef = { current: performance.now() };
@@ -765,11 +767,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         if (spsDims && spsDims.width > 0 && spsDims.height > 0) {
           const cur = activeStreamDimsRef.current;
           if (!cur || cur.width !== spsDims.width || cur.height !== spsDims.height) {
+            const hadPreviousStream = !!cur;
             activeStreamDimsRef.current = spsDims;
             setStreamDimensions(spsDims);
 
-            // Cleanly reset JMuxer so it parses the new SPS and allocates a matching SourceBuffer
-            if (jmuxerRef.current) {
+            // Reset JMuxer only when an already-active stream changes orientation/dimensions
+            if (hadPreviousStream && jmuxerRef.current) {
               try {
                 if (typeof jmuxerRef.current.reset === 'function') {
                   jmuxerRef.current.reset();
@@ -1137,7 +1140,27 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
   }, [canControl, device, streamDimensions]);
 
-  // Periodic SourceBuffer maintenance: evicts video played > 2s ago so mobile GPU memory never overflows
+  // Measure available viewer viewport area so phone always scales cleanly (never shrinks into PiP box)
+  useEffect(() => {
+    const el = viewportWrapperRef.current;
+    if (!el) return;
+    const updateSize = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setViewportSize({ w: Math.floor(rect.width), h: Math.floor(rect.height) });
+      }
+    };
+    updateSize();
+    const ro = new ResizeObserver(updateSize);
+    ro.observe(el);
+    window.addEventListener('resize', updateSize);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', updateSize);
+    };
+  }, []);
+
+  // Periodic SourceBuffer maintenance: only evict deep history (>15s) and immediately request a keyframe
   useEffect(() => {
     const pruneTimer = setInterval(() => {
       if (!videoRef.current || !jmuxerRef.current) return;
@@ -1146,14 +1169,18 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         if (buf && buf.length > 0) {
           const start = buf.start(0);
           const cur = videoRef.current.currentTime;
-          if (cur - start > 2.0 && typeof jmuxerRef.current.clearBuffer === 'function') {
+          if (cur - start > 15.0 && typeof jmuxerRef.current.clearBuffer === 'function') {
             jmuxerRef.current.clearBuffer();
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              const currentDeviceId = activeDeviceIdRef.current || id;
+              wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
+            }
           }
         }
       } catch (e) { }
-    }, 3000);
+    }, 5000);
     return () => clearInterval(pruneTimer);
-  }, []);
+  }, [id]);
 
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
   const rafIdRef = useRef<number | null>(null);
@@ -1215,12 +1242,13 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     pendingMoveRef.current = coords;
 
-    // VSYNC-synchronized RAF streaming: locks movement to the phone display refresh (60/90/120Hz)
-    // Completely eliminates timer-skips and micro-stutters on mobile touches
+    // Throttle touch_move to ~30Hz (32ms) so swipes feel instant without flooding WAN WebSocket queues
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        if (pendingMoveRef.current && pointerDownPosRef.current) {
+        const nowMs = performance.now();
+        if (pendingMoveRef.current && pointerDownPosRef.current && nowMs - lastMoveSentRef.current >= 32) {
+          lastMoveSentRef.current = nowMs;
           sendInput('touch_move', pendingMoveRef.current);
           pendingMoveRef.current = null;
         }
@@ -1530,20 +1558,27 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       )}
 
       {/* Screen Viewer Centerpiece: Dynamic aspect ratio filling mobile/desktop viewports */}
-      <div className="flex-1 flex items-center justify-center p-0 md:p-2 relative min-h-0 w-full overflow-hidden">
-        {/* Device Container: Maximizes space on mobile, elegant frame on desktop */}
+      <div className="flex-1 flex items-center justify-center p-1 md:p-3 relative min-h-0 w-full overflow-hidden">
+        <div ref={viewportWrapperRef} className="flex-1 h-full min-w-0 min-h-0 flex items-center justify-center">
+        {/* Device Container: Computed exact fitted box so it always fills viewport cleanly (never PiP-sized) */}
         <div
-          style={{
-            aspectRatio: (streamDimensions?.width && streamDimensions?.height)
-              ? `${streamDimensions.width} / ${streamDimensions.height}`
-              : (videoRef.current?.videoWidth && videoRef.current?.videoHeight)
-                ? `${videoRef.current.videoWidth} / ${videoRef.current.videoHeight}`
-                : (device?.screen_width && device?.screen_height)
-                  ? `${device.screen_width} / ${device.screen_height}`
-                  : '9 / 19.5',
-            touchAction: 'none',
-          }}
-          className="relative max-h-[calc(100dvh-70px)] md:max-h-[calc(100vh-140px)] w-auto max-w-full rounded-lg md:rounded-3xl bg-black border border-gray-800/80 md:border-4 md:border-gray-800 shadow-2xl overflow-hidden flex items-center justify-center transition-all duration-200"
+          style={(() => {
+            const targetW = streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
+            const targetH = streamDimensions?.height || videoRef.current?.videoHeight || device?.screen_height || 1600;
+            const aspect = targetW > 0 && targetH > 0 ? targetW / targetH : 9 / 19.5;
+            if (viewportSize.w > 0 && viewportSize.h > 0) {
+              if (viewportSize.w / viewportSize.h > aspect) {
+                const h = viewportSize.h;
+                const w = Math.floor(h * aspect);
+                return { width: `${w}px`, height: `${h}px`, touchAction: 'none' as const };
+              }
+              const w = viewportSize.w;
+              const h = Math.floor(w / aspect);
+              return { width: `${w}px`, height: `${h}px`, touchAction: 'none' as const };
+            }
+            return { aspectRatio: `${targetW} / ${targetH}`, height: '100%', maxHeight: '100%', maxWidth: '100%', touchAction: 'none' as const };
+          })()}
+          className="relative rounded-lg md:rounded-3xl bg-black border border-gray-800/80 md:border-4 md:border-gray-800 shadow-2xl overflow-hidden flex items-center justify-center"
         >
           {/* Hardware Accelerated ws-scrcpy Video Player */}
           <video
@@ -1552,6 +1587,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             playsInline
             muted
             disablePictureInPicture
+            disableRemotePlayback
+            controlsList="nodownload noplaybackrate nofullscreen"
             onLoadedMetadata={() => {
               if (videoRef.current?.videoWidth && videoRef.current?.videoHeight) {
                 setStreamDimensions({
@@ -1568,7 +1605,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 });
               }
             }}
-            className="w-full h-full object-contain pointer-events-none select-none"
+            className="w-full h-full object-fill pointer-events-none select-none"
           />
 
           {/* Fallback Canvas */}
@@ -1667,6 +1704,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               )}
             </div>
           )}
+        </div>
         </div>
 
         {/* Mobile Side Controls Toggle Pill: lets user hide/unhide with 1 tap */}

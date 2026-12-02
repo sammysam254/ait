@@ -16,6 +16,7 @@ interface DeviceRoom {
   agent?: ClientSession;
   viewers: Set<ClientSession>;
   lastHeader?: Buffer;
+  lastKeyframe?: Buffer;
   altId?: string | null;
 }
 
@@ -330,6 +331,28 @@ export class SignalingServer {
     }, 8000);
   }
 
+  private findAgentForRoom(room: DeviceRoom, organizationId: string, preferredAgentId?: string): ClientSession | undefined {
+    if (room.agent && room.agent.ws.readyState === WebSocket.OPEN) {
+      return room.agent;
+    }
+    let orgMatch: ClientSession | undefined;
+    for (const ag of this.connectedAgents) {
+      if (ag.ws.readyState !== WebSocket.OPEN) continue;
+      if (preferredAgentId && ag.agentId === preferredAgentId) {
+        room.agent = ag;
+        return ag;
+      }
+      if (!orgMatch && ag.organizationId === organizationId) {
+        orgMatch = ag;
+      }
+    }
+    if (orgMatch) {
+      room.agent = orgMatch;
+      return orgMatch;
+    }
+    return undefined;
+  }
+
   private getRoom(deviceId: string): DeviceRoom {
     let room = this.deviceRooms.get(deviceId);
     if (!room) {
@@ -408,6 +431,11 @@ export class SignalingServer {
           room.agent = session;
           if (isConfig) {
             room.lastHeader = videoPayload;
+            if (videoPayload.length > 128) {
+              room.lastKeyframe = videoPayload;
+            }
+          } else if (isCritical) {
+            room.lastKeyframe = room.lastHeader ? Buffer.concat([room.lastHeader, videoPayload]) : videoPayload;
           }
 
           // Resolve device alias (UUID <-> adb_serial) via O(1) room cache
@@ -417,6 +445,11 @@ export class SignalingServer {
             altRoom.agent = session;
             if (isConfig) {
               altRoom.lastHeader = videoPayload;
+              if (videoPayload.length > 128) {
+                altRoom.lastKeyframe = videoPayload;
+              }
+            } else if (isCritical && room.lastKeyframe) {
+              altRoom.lastKeyframe = room.lastKeyframe;
             }
           }
 
@@ -617,18 +650,8 @@ export class SignalingServer {
       return;
     }
 
-    // If room has no active agent assigned, bind the first available connected agent
-    if (!room.agent || room.agent.ws.readyState !== WebSocket.OPEN) {
-      for (const ag of this.connectedAgents) {
-        if (ag.ws.readyState === WebSocket.OPEN) {
-          room.agent = ag;
-          break;
-        }
-      }
-    }
-
-    // SECURITY: Do not log viewer connections that could expose monitoring
-    // console.log(`[SignalingServer] Viewer joined device ${deviceId} (Serial: ${serial}, AgentOnline: ${!!room.agent}, CanControl: ${session.canControl})`);
+    // Bind the matching connected agent without scanning/allocating arrays
+    const activeAgent = this.findAgentForRoom(room, targetOrgId, dev?.agent_id);
 
     // Notify viewer of current status & permission capabilities
     session.ws.send(JSON.stringify({
@@ -636,7 +659,7 @@ export class SignalingServer {
       deviceId,
       canControl: session.canControl,
       canView: session.canView,
-      agentOnline: !!room.agent,
+      agentOnline: !!activeAgent,
     }));
 
     if (dev && dev.screen_width && dev.screen_height) {
@@ -648,27 +671,26 @@ export class SignalingServer {
       }));
     }
 
-    // If we have cached SPS/PPS header, send it immediately so the player starts with zero delay
-    const cachedHeader = room.lastHeader || (dev && dev.adb_serial ? this.getRoom(dev.adb_serial).lastHeader : null) || (dev && dev.id ? this.getRoom(dev.id).lastHeader : null);
-    if (cachedHeader && session.ws.readyState === WebSocket.OPEN) {
-      session.ws.send(cachedHeader);
+    // Send complete cached keyframe (SPS+PPS+IDR) first so viewer displays instantly instead of black screen
+    const serialRoom = dev && dev.adb_serial ? this.getRoom(dev.adb_serial) : null;
+    const idRoom = dev && dev.id ? this.getRoom(dev.id) : null;
+    const cachedKeyframe = room.lastKeyframe || serialRoom?.lastKeyframe || idRoom?.lastKeyframe;
+    const cachedHeader = room.lastHeader || serialRoom?.lastHeader || idRoom?.lastHeader;
+    const initialFrame = cachedKeyframe || cachedHeader;
+    if (initialFrame && session.ws.readyState === WebSocket.OPEN) {
+      session.ws.send(initialFrame);
     }
 
     // Always request stream from available agent
-    const activeAgent = (room.agent && room.agent.ws.readyState === WebSocket.OPEN) ? room.agent : Array.from(this.connectedAgents).find(a => a.ws.readyState === WebSocket.OPEN);
     if (activeAgent) {
       room.agent = activeAgent;
       activeAgent.ws.send(JSON.stringify({ type: 'start-stream', deviceId: dev ? dev.id : deviceId, serial }));
-      
-      // SECURITY: Do not update device status to 'streaming' to avoid exposing active monitoring
-      // Keep status as 'online' to hide activity
-      // DeviceService.updateStatus(dev ? dev.id : deviceId, 'streaming');
     }
 
     session.ws.on('message', (data: string) => {
       try {
         const msg = JSON.parse(data.toString());
-        const agentSession = (room.agent && room.agent.ws.readyState === WebSocket.OPEN) ? room.agent : Array.from(this.connectedAgents).find(a => a.ws.readyState === WebSocket.OPEN);
+        const agentSession = this.findAgentForRoom(room, targetOrgId, dev?.agent_id);
 
         switch (msg.type) {
           case 'ping': {
