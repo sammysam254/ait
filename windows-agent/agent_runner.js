@@ -551,12 +551,23 @@ async function wakePhone(serial) {
 }
 
 const lastTouchState = new Map(); // serial -> { isDown, x, y, width, height, time }
+const touchPacers = new Map(); // serial -> { lastInjectAt, lastX, lastY, timer, pendingMove, pendingUp, moved }
+
+function clearTouchPacer(serial) {
+  const pacer = touchPacers.get(serial);
+  if (pacer && pacer.timer) {
+    clearTimeout(pacer.timer);
+    pacer.timer = null;
+  }
+  touchPacers.delete(serial);
+}
 
 // Watchdog: auto-release stuck touch pointers if mobile connection drops mid-gesture
 setInterval(() => {
   const now = Date.now();
   for (const [serial, state] of lastTouchState.entries()) {
-    if (state.isDown && now - state.time > 1500) {
+    if (state.isDown && now - state.time > 2500) {
+      clearTouchPacer(serial);
       const sock = controlSockets.get(serial);
       if (sock && !sock.destroyed) {
         sendScrcpyTouch(sock, 1, state.x, state.y, state.width, state.height);
@@ -565,6 +576,43 @@ setInterval(() => {
     }
   }
 }, 1000);
+
+function flushTouchPacer(serial) {
+  const pacer = touchPacers.get(serial);
+  if (!pacer) return;
+  pacer.timer = null;
+
+  const sock = controlSockets.get(serial);
+  if (!sock || sock.destroyed) {
+    touchPacers.delete(serial);
+    return;
+  }
+
+  if (pacer.pendingMove) {
+    const mv = pacer.pendingMove;
+    pacer.pendingMove = null;
+    pacer.lastInjectAt = Date.now();
+    pacer.lastX = mv.x;
+    pacer.lastY = mv.y;
+    pacer.moved = true;
+    lastTouchState.set(serial, { isDown: true, x: mv.x, y: mv.y, width: mv.w, height: mv.h, time: pacer.lastInjectAt });
+    sendScrcpyTouch(sock, 2, mv.x, mv.y, mv.w, mv.h);
+
+    if (pacer.pendingUp) {
+      // Wait 14ms after the last move before ACTION_UP so Android VelocityTracker sees natural dt
+      pacer.timer = setTimeout(() => flushTouchPacer(serial), 14);
+    }
+    return;
+  }
+
+  if (pacer.pendingUp) {
+    const up = pacer.pendingUp;
+    pacer.pendingUp = null;
+    lastTouchState.set(serial, { isDown: false, x: up.x, y: up.y, width: up.w, height: up.h, time: Date.now() });
+    sendScrcpyTouch(sock, 1, up.x, up.y, up.w, up.h);
+    touchPacers.delete(serial);
+  }
+}
 
 async function injectInput(serial, action, data) {
   try {
@@ -587,25 +635,56 @@ async function injectInput(serial, action, data) {
     if (sock && !sock.destroyed) {
       switch (action) {
         case 'touch_down': {
+          clearTouchPacer(serial);
           const prev = lastTouchState.get(serial);
-          // Only send a cleanup UP if the previous touch is genuinely orphaned (no UP received
-          // within 300ms). A normal rapid re-tap will already have sent its own touch_up, so
-          // sending another UP here would create a phantom "fighting up" ghost at the old coords.
-          if (prev && prev.isDown && (Date.now() - prev.time) > 300) {
+          // Only send a cleanup UP if the previous touch was genuinely orphaned (>1.5s without UP)
+          if (prev && prev.isDown && (Date.now() - prev.time) > 1500) {
             sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height);
           }
-          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: Date.now() });
+          const now = Date.now();
+          touchPacers.set(serial, { lastInjectAt: now, lastX: x, lastY: y, timer: null, pendingMove: null, pendingUp: null, moved: false });
+          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
           sendScrcpyTouch(sock, 0, x, y, targetW, targetH);
           return true;
         }
         case 'touch_move': {
-          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: Date.now() });
-          sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
+          const now = Date.now();
+          let pacer = touchPacers.get(serial);
+          if (!pacer) {
+            pacer = { lastInjectAt: 0, lastX: x, lastY: y, timer: null, pendingMove: null, pendingUp: null, moved: false };
+            touchPacers.set(serial, pacer);
+          }
+          const elapsed = now - pacer.lastInjectAt;
+          if (!pacer.timer && elapsed >= 14) {
+            pacer.lastInjectAt = now;
+            pacer.lastX = x;
+            pacer.lastY = y;
+            pacer.moved = true;
+            lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+            sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
+          } else {
+            // Coalesce bursty TCP arrivals to >=14ms spacing so Android VelocityTracker never spikes to max fling
+            pacer.pendingMove = { x, y, w: targetW, h: targetH };
+            if (!pacer.timer) {
+              const wait = Math.max(4, 14 - elapsed);
+              pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
+            }
+          }
           return true;
         }
         case 'touch_up': {
-          lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: Date.now() });
-          sendScrcpyTouch(sock, 1, x, y, targetW, targetH);
+          const pacer = touchPacers.get(serial);
+          if (pacer && (pacer.timer || pacer.pendingMove || (pacer.moved && Date.now() - pacer.lastInjectAt < 12))) {
+            pacer.pendingUp = { x, y, w: targetW, h: targetH };
+            if (!pacer.timer) {
+              const wait = Math.max(4, 14 - (Date.now() - pacer.lastInjectAt));
+              pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
+            }
+          } else {
+            clearTouchPacer(serial);
+            lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: Date.now() });
+            sendScrcpyTouch(sock, 1, x, y, targetW, targetH);
+          }
           return true;
         }
         case 'scroll':

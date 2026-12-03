@@ -1102,9 +1102,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const lastMoveSentRef = useRef(0);
   const pointerDownPosRef = useRef<{ x: number; y: number; clientX: number; clientY: number; time: number } | null>(null);
+  const lastKnownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const activePointerIdRef = useRef<number | null>(null);
   const isPointerDraggingRef = useRef(false);
 
-  // Active (non-passive) wheel listener: proportional native scrolling without massive full-screen flings
+  // Active (non-passive) wheel listener: proportional native scrolling with natural direction
   useEffect(() => {
     const el = overlayRef.current;
     if (!el) return;
@@ -1112,9 +1114,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const onWheel = (e: WheelEvent) => {
       if (e.cancelable) e.preventDefault();
       if (!canControl) return;
+      if (Math.abs(e.deltaY) < 2 && Math.abs(e.deltaX) < 2) return;
 
       const now = performance.now();
-      if (now - lastWheelTimeRef.current < 60) return;
+      if (now - lastWheelTimeRef.current < 45) return;
       lastWheelTimeRef.current = now;
 
       const deviceWidth = streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
@@ -1124,8 +1127,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         y: Math.round(deviceHeight / 2),
       };
 
-      // Proportional smooth scroll delta — no more massive whole-screen flings!
-      const scrollStep = Math.sign(e.deltaY) * Math.min(120, Math.max(40, Math.abs(e.deltaY)));
+      // Invert deltaY so wheel-down scrolls down (scrcpy positive vScroll = up, negative = down)
+      const scrollStep = Math.max(-100, Math.min(100, Math.round(-e.deltaY * 0.45)));
+      if (scrollStep === 0) return;
       sendInput('scroll', {
         x: coords.x,
         y: coords.y,
@@ -1187,6 +1191,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   // High-performance unified Pointer Events for mouse, mobile touch, and stylus with 0ms delay
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary) return;
     if (e.button !== undefined && e.button !== 0) return; // Only main button
     if (e.cancelable) e.preventDefault();
     startAudio();
@@ -1205,6 +1210,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     } catch (err) { }
 
     const now = performance.now();
+    activePointerIdRef.current = e.pointerId;
     pointerDownPosRef.current = {
       x: coords.x,
       y: coords.y,
@@ -1212,6 +1218,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       clientY: e.clientY,
       time: now,
     };
+    lastKnownPosRef.current = { x: coords.x, y: coords.y };
     isPointerDraggingRef.current = false;
     pendingMoveRef.current = null;
     if (rafIdRef.current !== null) {
@@ -1225,10 +1232,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!pointerDownPosRef.current || !canControl) return;
+    if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (e.cancelable) e.preventDefault();
 
     const coords = getDeviceCoords(e.clientX, e.clientY);
     if (!coords) return;
+    lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
     const dx = coords.x - pointerDownPosRef.current.x;
     const dy = coords.y - pointerDownPosRef.current.y;
@@ -1242,9 +1251,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     pendingMoveRef.current = coords;
 
-    // RAF-paced touch_move: fires at the display refresh rate (~60Hz / 16ms).
-    // The old 32ms hard gate inside the RAF callback halved the effective rate to ~30Hz,
-    // producing visibly choppy drags. Removing the ms gate lets RAF alone pace the send.
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
@@ -1259,6 +1265,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!pointerDownPosRef.current || !canControl) return;
+    if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (e.cancelable) e.preventDefault();
 
     if (rafIdRef.current !== null) {
@@ -1271,47 +1278,59 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     } catch (err) { }
 
     const coords = getDeviceCoords(e.clientX, e.clientY);
-    const endPos = coords || pendingMoveRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+    const endPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
 
     if (pendingMoveRef.current) {
       sendInput('touch_move', pendingMoveRef.current);
       pendingMoveRef.current = null;
     }
 
-    // Instant pure physical release at exact coordinates
+    // Instant pure physical release at exact final coordinates
     sendInput('touch_up', { x: endPos.x, y: endPos.y });
 
+    activePointerIdRef.current = null;
     pointerDownPosRef.current = null;
+    lastKnownPosRef.current = null;
     isPointerDraggingRef.current = false;
     cachedRectRef.current = null;
   };
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
       rafIdRef.current = null;
     }
     if (pointerDownPosRef.current && canControl) {
       const coords = getDeviceCoords(e.clientX, e.clientY);
-      const currentPos = coords || pendingMoveRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+      const currentPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
       sendInput('touch_up', { x: currentPos.x, y: currentPos.y });
     }
+    activePointerIdRef.current = null;
     pendingMoveRef.current = null;
     pointerDownPosRef.current = null;
+    lastKnownPosRef.current = null;
     isPointerDraggingRef.current = false;
     cachedRectRef.current = null;
   };
 
-  // Global release handler: ensures touch_up is NEVER dropped even if dragged off-screen on mobile or desktop
+  // Global release handler: ensures touch_up releases at LAST dragged position (never snapping back to start)
   useEffect(() => {
-    const onGlobalPointerUp = () => {
+    const onGlobalPointerUp = (e: PointerEvent) => {
+      if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
       if (pointerDownPosRef.current && canControl) {
-        sendInput('touch_up', { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y });
+        const endPos = pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        if (pendingMoveRef.current) {
+          sendInput('touch_move', pendingMoveRef.current);
+        }
+        sendInput('touch_up', { x: endPos.x, y: endPos.y });
+        activePointerIdRef.current = null;
         pointerDownPosRef.current = null;
+        lastKnownPosRef.current = null;
         isPointerDraggingRef.current = false;
         cachedRectRef.current = null;
         pendingMoveRef.current = null;
