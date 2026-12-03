@@ -529,6 +529,7 @@ async function ensureDeviceAwake(serial) {
       'settings put secure mock_location 0; ' +
       'settings put global hide_error_dialogs 1; ' +
       'settings put system screen_off_timeout 600000; ' +
+      'logcat -b all -c 2>/dev/null || true; ' +
       'dumpsys battery reset 2>/dev/null || true; ' +
       'settings put global window_animation_scale 1.0; ' +
       'settings put global transition_animation_scale 1.0; ' +
@@ -918,7 +919,14 @@ let serialToDeviceIds = new Map(); // serial -> Set<deviceId>
 let serialToActiveDeviceId = new Map(); // serial -> active streaming deviceId
 let activeStreams = new Map();     // serial -> { stop, serial }
 let cachedKeyframes = new Map();   // serial -> Buffer
+let cachedKeyframeTs = new Map();  // serial -> timestamp (prevents replaying stale previous screens)
 const streamingToCloud = new Set(); // serials with >= 1 active viewer (0 viewers = 0 cloud bandwidth)
+
+function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
+  const ts = cachedKeyframeTs.get(key) || 0;
+  if (!ts || Date.now() - ts > maxAgeMs) return null;
+  return cachedKeyframes.get(key) || null;
+}
 
 // Dedicated per-device port allocation
 // Each phone gets its own deterministic, conflict-free local TCP ports for scrcpy and audio
@@ -1097,7 +1105,7 @@ function connectWebSocket() {
         if (ctrl && !ctrl.destroyed) {
           try { ctrl.write(Buffer.from([17])); } catch (e) {}
         }
-        const cached = cachedKeyframes.get(ser);
+        const cached = getFreshCachedKeyframe(ser);
         if (cached && ws.readyState === 1) {
           try { ws.send(Buffer.concat([getTargetDevIdBuf(activeDevId), cached])); } catch (e) {}
         }
@@ -1152,7 +1160,7 @@ async function handleMessage(msg) {
           serialToActiveDeviceId.set(targetSerial, deviceId);
           deviceIdToSerial.set(deviceId, targetSerial);
         }
-        const cached = cachedKeyframes.get(targetSerial);
+        const cached = getFreshCachedKeyframe(targetSerial);
         if (cached && ws && ws.readyState === 1) {
           const targetDevId = serialToActiveDeviceId.get(targetSerial) || deviceId;
           try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), cached])); } catch (e) {}
@@ -1170,12 +1178,8 @@ async function handleMessage(msg) {
       const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
       if (targetSerial) {
         streamingToCloud.add(targetSerial);
-        const cached = cachedKeyframes.get(targetSerial);
-        if (cached && ws && ws.readyState === 1) {
-          const targetDevId = serialToActiveDeviceId.get(targetSerial) || deviceId;
-          try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), cached])); } catch (e) {}
-        }
-        // Always request a fresh IDR keyframe (even when cached exists) and ensure scrcpy is running
+        // NEVER replay cachedKeyframes onto a live stream (causes viewer to flash old/previous screens).
+        // Always trigger encoder RESET_VIDEO for a fresh IDR keyframe of the current screen.
         safeRequestKeyframe(targetSerial);
         if (!activeStreams.has(targetSerial)) {
           startStream(deviceId, targetSerial);
@@ -1189,6 +1193,12 @@ async function handleMessage(msg) {
       const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
       if (targetSerial) {
         streamingToCloud.delete(targetSerial);
+        cachedKeyframes.delete(targetSerial);
+        cachedKeyframeTs.delete(targetSerial);
+        if (deviceId) {
+          cachedKeyframes.delete(deviceId);
+          cachedKeyframeTs.delete(deviceId);
+        }
         activeStreams.get(targetSerial)?.stopAudio?.();
         console.log(`[StreamBridge] ⏸️ 0 viewers — paused cloud upload & audio (video/control warm) for: ${targetSerial}`);
       }
@@ -1375,13 +1385,14 @@ function startStream(deviceId, targetSerial) {
 
   const deviceIdBuf = Buffer.from(deviceId, 'utf8');
 
-  // If capture pipeline is already running for this physical device serial, push cached keyframe instantly to viewer
+  // If capture pipeline is already running for this physical device serial, push fresh keyframe if available and request live IDR
   if (activeStreams.has(serial)) {
-    const cached = cachedKeyframes.get(serial);
+    const cached = getFreshCachedKeyframe(serial);
     if (cached && ws && ws.readyState === 1) {
-      console.log(`[StreamBridge] ⚡ Immediate sync: pushing cached keyframe to viewer for ${serial}`);
+      console.log(`[StreamBridge] ⚡ Immediate sync: pushing fresh keyframe to viewer for ${serial}`);
       ws.send(Buffer.concat([deviceIdBuf, cached]));
     }
+    safeRequestKeyframe(serial);
     return;
   }
 
@@ -1520,8 +1531,13 @@ function startStream(deviceId, targetSerial) {
             }
           } else if (isKeyframe) {
             const fullKeyframe = cachedConfig ? Buffer.concat([cachedConfig, packetData]) : packetData;
+            const kfTs = Date.now();
             cachedKeyframes.set(serial, fullKeyframe);
-            if (deviceId) cachedKeyframes.set(deviceId, fullKeyframe);
+            cachedKeyframeTs.set(serial, kfTs);
+            if (deviceId) {
+              cachedKeyframes.set(deviceId, fullKeyframe);
+              cachedKeyframeTs.set(deviceId, kfTs);
+            }
             if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
               const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
               if (targetDevId) {

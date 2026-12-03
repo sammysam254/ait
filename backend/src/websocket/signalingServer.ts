@@ -17,6 +17,7 @@ interface DeviceRoom {
   viewers: Set<ClientSession>;
   lastHeader?: Buffer;
   lastKeyframe?: Buffer;
+  lastKeyframeAt?: number;
   altId?: string | null;
   activeController?: { session: ClientSession; expiresAt: number };
 }
@@ -430,13 +431,16 @@ export class SignalingServer {
 
           const room = this.getRoom(targetDeviceId);
           room.agent = session;
+          const nowKf = Date.now();
           if (isConfig) {
             room.lastHeader = videoPayload;
             if (videoPayload.length > 128) {
               room.lastKeyframe = videoPayload;
+              room.lastKeyframeAt = nowKf;
             }
           } else if (isCritical) {
             room.lastKeyframe = room.lastHeader ? Buffer.concat([room.lastHeader, videoPayload]) : videoPayload;
+            room.lastKeyframeAt = nowKf;
           }
 
           // Resolve device alias (UUID <-> adb_serial) via O(1) room cache
@@ -448,9 +452,11 @@ export class SignalingServer {
               altRoom.lastHeader = videoPayload;
               if (videoPayload.length > 128) {
                 altRoom.lastKeyframe = videoPayload;
+                altRoom.lastKeyframeAt = nowKf;
               }
             } else if (isCritical && room.lastKeyframe) {
               altRoom.lastKeyframe = room.lastKeyframe;
+              altRoom.lastKeyframeAt = room.lastKeyframeAt;
             }
           }
 
@@ -672,12 +678,15 @@ export class SignalingServer {
       }));
     }
 
-    // Send complete cached keyframe (SPS+PPS+IDR) first so viewer displays instantly instead of black screen
+    // Send fresh cached keyframe (within 3s) first so viewer displays instantly without flashing old screens
     const serialRoom = dev && dev.adb_serial ? this.getRoom(dev.adb_serial) : null;
     const idRoom = dev && dev.id ? this.getRoom(dev.id) : null;
-    const cachedKeyframe = room.lastKeyframe || serialRoom?.lastKeyframe || idRoom?.lastKeyframe;
-    const cachedHeader = room.lastHeader || serialRoom?.lastHeader || idRoom?.lastHeader;
-    const initialFrame = cachedKeyframe || cachedHeader;
+    const nowInit = Date.now();
+    const roomKf = room.lastKeyframe && room.lastKeyframeAt && nowInit - room.lastKeyframeAt < 3000 ? room.lastKeyframe : undefined;
+    const serialKf = serialRoom?.lastKeyframe && serialRoom.lastKeyframeAt && nowInit - serialRoom.lastKeyframeAt < 3000 ? serialRoom.lastKeyframe : undefined;
+    const idKf = idRoom?.lastKeyframe && idRoom.lastKeyframeAt && nowInit - idRoom.lastKeyframeAt < 3000 ? idRoom.lastKeyframe : undefined;
+    const cachedKeyframe = roomKf || serialKf || idKf;
+    const initialFrame = cachedKeyframe;
     if (initialFrame && session.ws.readyState === WebSocket.OPEN) {
       session.ws.send(initialFrame);
     }
@@ -845,9 +854,17 @@ export class SignalingServer {
       if (altRoom) altRoom.viewers.delete(session);
 
       const totalRemainingViewers = room.viewers.size + (altRoom ? altRoom.viewers.size : 0);
-      if (totalRemainingViewers === 0 && room.agent && room.agent.ws.readyState === WebSocket.OPEN) {
-        // If no more viewers across UUID or serial rooms, notify agent to pause cloud upload (0 idle bandwidth)
-        room.agent.ws.send(JSON.stringify({ type: 'idle-stream', deviceId, serial }));
+      if (totalRemainingViewers === 0) {
+        room.lastKeyframe = undefined;
+        room.lastKeyframeAt = undefined;
+        if (altRoom) {
+          altRoom.lastKeyframe = undefined;
+          altRoom.lastKeyframeAt = undefined;
+        }
+        if (room.agent && room.agent.ws.readyState === WebSocket.OPEN) {
+          // If no more viewers across UUID or serial rooms, notify agent to pause cloud upload (0 idle bandwidth)
+          room.agent.ws.send(JSON.stringify({ type: 'idle-stream', deviceId, serial }));
+        }
         // DeviceService.updateStatus(deviceId, 'online');
         
         // SECURITY: Clear stealth mode when no viewers remain

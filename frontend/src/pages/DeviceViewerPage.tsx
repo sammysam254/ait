@@ -49,6 +49,23 @@ export interface DeviceViewerPageProps {
   shareDeviceName?: string;
 }
 
+// Detect whether an H.264 Annex-B packet contains a coded video frame (slice NAL types 1..5).
+// Config-only packets (SPS/PPS without slice data) skip duration so JMuxer attaches them to the next IDR frame.
+function hasH264VclSlice(bytes: Uint8Array): boolean {
+  for (let i = 0; i < bytes.length - 3; i++) {
+    if (bytes[i] === 0 && bytes[i + 1] === 0) {
+      let start = -1;
+      if (bytes[i + 2] === 1) start = i + 3;
+      else if (i + 4 < bytes.length && bytes[i + 2] === 0 && bytes[i + 3] === 1) start = i + 4;
+      if (start !== -1 && start < bytes.length) {
+        const nalType = bytes[start] & 0x1f;
+        if (nalType >= 1 && nalType <= 5) return true;
+      }
+    }
+  }
+  return false;
+}
+
 // High-precision H.264 SPS parser to auto-detect live video stream resolution
 function parseH264SPS(bytes: Uint8Array): { width: number; height: number } | null {
   if (!bytes || bytes.length < 5) return null;
@@ -229,6 +246,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const scriptProcessorRef = useRef<ScriptProcessorNode | null>(null);
   const audioRingBufferRef = useRef<{ left: Float32Array; right: Float32Array; writeIdx: number; readIdx: number } | null>(null);
   const lastSyncCheckRef = useRef<number>(0);
+  const lastVideoFeedTsRef = useRef<number>(0);
   const nextAudioTimeRef = useRef<number>(0);
   const reconnectTimerRef = useRef<any>(null);
   const isMountedRef = useRef<boolean>(true);
@@ -588,6 +606,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     setStatus((prev) => (prev === 'connected' ? 'connected' : 'connecting'));
 
     // Initialize JMuxer on HTML5 video element for hardware 60 FPS decoding
+    lastVideoFeedTsRef.current = 0;
     if (videoRef.current) {
       videoRef.current.muted = true;
       videoRef.current.defaultMuted = true;
@@ -634,12 +653,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         }
       }, 15000);
 
-      // Active watchdog: detects and immediately un-stalls 0 FPS decoder hangs
+      // Active watchdog: only request keyframe if no first frame arrived yet or stream truly stalled (>8s)
       if (streamPoller) clearInterval(streamPoller);
       streamPoller = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           const now = performance.now();
-          if (now - lastFrameTimeRef.current > 2000) {
+          if (!hasReceivedVideo || now - lastFrameTimeRef.current > 8000) {
             if (videoRef.current && videoRef.current.paused) {
               videoRef.current.play().catch(() => { });
             }
@@ -651,6 +670,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
 
     const lastFrameTimeRef = { current: performance.now() };
+    let hasReceivedVideo = false;
     let frameCount = 0;
     let lastTime = performance.now();
 
@@ -731,6 +751,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           return;
         }
 
+        hasReceivedVideo = true;
         frameCount++;
         const now = performance.now();
         if (now - lastTime >= 1000) {
@@ -794,36 +815,40 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
         if (jmuxerRef.current) {
           try {
-            jmuxerRef.current.feed({
-              video: bytes,
-            });
+            if (hasH264VclSlice(bytes)) {
+              const feedNow = performance.now();
+              const frameDur = lastVideoFeedTsRef.current > 0
+                ? Math.max(8, Math.min(250, Math.round(feedNow - lastVideoFeedTsRef.current)))
+                : 16;
+              lastVideoFeedTsRef.current = feedNow;
+              jmuxerRef.current.feed({
+                video: bytes,
+                duration: frameDur,
+              });
+            } else {
+              jmuxerRef.current.feed({
+                video: bytes,
+              });
+            }
 
             if (videoRef.current && videoRef.current.paused) {
               videoRef.current.play().catch(() => { });
             }
 
-            // Ultra-responsive live-edge sync: keeps video within ~60-150ms of live without micro-stutter
+            // Ultra-responsive live-edge sync: only move forward, never seek backward to older frames
             const nowTs = performance.now();
             if (nowTs - lastSyncCheckRef.current >= 60) {
               lastSyncCheckRef.current = nowTs;
               if (videoRef.current && videoRef.current.buffered.length > 0) {
                 const buf = videoRef.current.buffered;
                 const liveEdge = buf.end(buf.length - 1);
-                const drift = liveEdge - videoRef.current.currentTime;
+                const latestRangeStart = buf.start(buf.length - 1);
+                const curTime = videoRef.current.currentTime;
+                const drift = liveEdge - curTime;
 
-                if (drift > 1.5) {
-                  if (jmuxerRef.current && typeof jmuxerRef.current.clearBuffer === 'function') {
-                    try { jmuxerRef.current.clearBuffer(); } catch (e) { }
-                  }
+                if (curTime < latestRangeStart || drift > 0.22) {
                   videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.02);
-                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                    const currentDeviceId = activeDeviceIdRef.current || id;
-                    wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
-                  }
-                } else if (drift > 0.22) {
-                  videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.02);
+                  videoRef.current.currentTime = Math.max(curTime, liveEdge - 0.02);
                 } else if (drift > 0.06) {
                   videoRef.current.playbackRate = 1.18;
                 } else if (videoRef.current.playbackRate !== 1.0) {
@@ -935,6 +960,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   };
 
   const refreshStream = () => {
+    lastVideoFeedTsRef.current = 0;
     if (jmuxerRef.current) {
       try { jmuxerRef.current.destroy(); } catch (e) { }
       jmuxerRef.current = null;
@@ -1169,7 +1195,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
   }, []);
 
-  // Periodic SourceBuffer maintenance: only evict deep history (>15s) and immediately request a keyframe
+  // Periodic SourceBuffer maintenance: silently evict old buffer history (>35s) without triggering stale keyframe flashes
   useEffect(() => {
     const pruneTimer = setInterval(() => {
       if (!videoRef.current || !jmuxerRef.current) return;
@@ -1178,12 +1204,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         if (buf && buf.length > 0) {
           const start = buf.start(0);
           const cur = videoRef.current.currentTime;
-          if (cur - start > 15.0 && typeof jmuxerRef.current.clearBuffer === 'function') {
+          if (cur - start > 35.0 && typeof jmuxerRef.current.clearBuffer === 'function') {
             jmuxerRef.current.clearBuffer();
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              const currentDeviceId = activeDeviceIdRef.current || id;
-              wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
-            }
           }
         }
       } catch (e) { }
