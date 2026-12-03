@@ -327,8 +327,13 @@ echo ===========================================================================
 echo.
 
 REM 9. Start Vertex SaaS Streaming Engine & Hardware Controllers
+set "VERTEX_AUTO_RESTART=1"
 :run_agent
 "%NODE_BIN%" "%VERTEX_DIR%\\agent_runner.js"
+if %errorLevel% equ 42 (
+    echo [Agent] Auto-updated to latest bridge engine. Restarting immediately...
+    goto run_agent
+)
 
 echo.
 echo ===============================================================================

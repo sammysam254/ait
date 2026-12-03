@@ -672,11 +672,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           } else if (msg.type === 'connection-established') {
             setStatus('connected');
             if (msg.canControl !== undefined) setCanControl(msg.canControl);
-            const reqId = activeDeviceIdRef.current || id;
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId }));
-              wsRef.current.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
-            }
+            // Only request a fallback keyframe if no live video frame arrives within 500ms
+            setTimeout(() => {
+              if (
+                wsRef.current &&
+                wsRef.current.readyState === WebSocket.OPEN &&
+                performance.now() - lastFrameTimeRef.current > 450
+              ) {
+                const reqId = activeDeviceIdRef.current || id;
+                try {
+                  wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId }));
+                } catch (e) {}
+              }
+            }, 500);
           } else if (msg.type === 'device-dimensions' || msg.type === 'resolution-change') {
             if (msg.width && msg.height) {
               const cur = activeStreamDimsRef.current;
@@ -758,7 +766,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
         // Hardware H.264 stream via ws-scrcpy JMuxer
         if (videoRef.current) {
-          videoRef.current.className = 'w-full h-full object-contain pointer-events-none select-none';
+          videoRef.current.className = 'w-full h-full object-fill pointer-events-none select-none';
           if (canvasRef.current) canvasRef.current.className = 'hidden';
         }
 
@@ -794,35 +802,32 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               videoRef.current.play().catch(() => { });
             }
 
-            // Zero-Lag Real-Time Live-Edge Snapping: Guarantees smooth, lag-free playback
+            // Smooth Low-Latency Live-Edge Sync: avoids micro-seeking back/forth during active swipes
             const nowTs = performance.now();
-            if (nowTs - lastSyncCheckRef.current >= 50) {
+            if (nowTs - lastSyncCheckRef.current >= 100) {
               lastSyncCheckRef.current = nowTs;
               if (videoRef.current && videoRef.current.buffered.length > 0) {
                 const buf = videoRef.current.buffered;
                 const liveEdge = buf.end(buf.length - 1);
                 const drift = liveEdge - videoRef.current.currentTime;
 
-                if (drift > 0.35) {
-                  videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.02);
-                } else if (drift > 0.05) {
-                  // Smooth micro-catchup without visible frame jump / slideshow stepping
-                  videoRef.current.playbackRate = 1.12;
-                } else if (videoRef.current.playbackRate !== 1.0) {
-                  videoRef.current.playbackRate = 1.0;
-                }
-
-                // If severe drift accumulates (> 0.6s, e.g. from tab switch or mobile freeze), purge buffer and resync
-                if (drift > 0.6) {
+                if (drift > 1.5) {
                   if (jmuxerRef.current && typeof jmuxerRef.current.clearBuffer === 'function') {
                     try { jmuxerRef.current.clearBuffer(); } catch (e) { }
                   }
-                  videoRef.current.currentTime = liveEdge;
+                  videoRef.current.playbackRate = 1.0;
+                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.04);
                   if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                     const currentDeviceId = activeDeviceIdRef.current || id;
                     wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
                   }
+                } else if (drift > 0.5) {
+                  videoRef.current.playbackRate = 1.0;
+                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.04);
+                } else if (drift > 0.12) {
+                  videoRef.current.playbackRate = 1.08;
+                } else if (videoRef.current.playbackRate !== 1.0) {
+                  videoRef.current.playbackRate = 1.0;
                 }
               }
             }
@@ -1114,10 +1119,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const onWheel = (e: WheelEvent) => {
       if (e.cancelable) e.preventDefault();
       if (!canControl) return;
-      if (Math.abs(e.deltaY) < 2 && Math.abs(e.deltaX) < 2) return;
+      if (Math.abs(e.deltaY) < 4) return;
 
       const now = performance.now();
-      if (now - lastWheelTimeRef.current < 45) return;
+      if (now - lastWheelTimeRef.current < 50) return;
       lastWheelTimeRef.current = now;
 
       const deviceWidth = streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
@@ -1127,8 +1132,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         y: Math.round(deviceHeight / 2),
       };
 
-      // Invert deltaY so wheel-down scrolls down (scrcpy positive vScroll = up, negative = down)
-      const scrollStep = Math.max(-100, Math.min(100, Math.round(-e.deltaY * 0.45)));
+      // Gentle proportional wheel scroll (scrcpy positive = up, negative = down)
+      const scrollStep = Math.max(-48, Math.min(48, Math.round(-e.deltaY * 0.25)));
       if (scrollStep === 0) return;
       sendInput('scroll', {
         x: coords.x,

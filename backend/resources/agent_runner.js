@@ -553,11 +553,20 @@ async function wakePhone(serial) {
 const lastTouchState = new Map(); // serial -> { isDown, x, y, width, height, time }
 const touchPacers = new Map(); // serial -> { lastInjectAt, lastX, lastY, timer, pendingMove, pendingUp, moved }
 
-function clearTouchPacer(serial) {
+function clearTouchPacer(serial, flushSock = null) {
   const pacer = touchPacers.get(serial);
-  if (pacer && pacer.timer) {
-    clearTimeout(pacer.timer);
-    pacer.timer = null;
+  if (pacer) {
+    if (pacer.timer) {
+      clearTimeout(pacer.timer);
+      pacer.timer = null;
+    }
+    // Never abandon a queued touch_up on rapid re-tap: release the old finger cleanly first!
+    if (flushSock && !flushSock.destroyed && pacer.pendingUp) {
+      const up = pacer.pendingUp;
+      pacer.pendingUp = null;
+      lastTouchState.set(serial, { isDown: false, x: up.x, y: up.y, width: up.w, height: up.h, time: Date.now() });
+      sendScrcpyTouch(flushSock, 1, up.x, up.y, up.w, up.h);
+    }
   }
   touchPacers.delete(serial);
 }
@@ -599,8 +608,8 @@ function flushTouchPacer(serial) {
     sendScrcpyTouch(sock, 2, mv.x, mv.y, mv.w, mv.h);
 
     if (pacer.pendingUp) {
-      // Wait 14ms after the last move before ACTION_UP so Android VelocityTracker sees natural dt
-      pacer.timer = setTimeout(() => flushTouchPacer(serial), 14);
+      // Wait 10ms after the last move before ACTION_UP so Android VelocityTracker sees natural dt
+      pacer.timer = setTimeout(() => flushTouchPacer(serial), 10);
     }
     return;
   }
@@ -635,7 +644,7 @@ async function injectInput(serial, action, data) {
     if (sock && !sock.destroyed) {
       switch (action) {
         case 'touch_down': {
-          clearTouchPacer(serial);
+          clearTouchPacer(serial, sock);
           const prev = lastTouchState.get(serial);
           // Only send a cleanup UP if the previous touch was genuinely orphaned (>1.5s without UP)
           if (prev && prev.isDown && (Date.now() - prev.time) > 1500) {
@@ -655,7 +664,7 @@ async function injectInput(serial, action, data) {
             touchPacers.set(serial, pacer);
           }
           const elapsed = now - pacer.lastInjectAt;
-          if (!pacer.timer && elapsed >= 14) {
+          if (!pacer.timer && elapsed >= 10) {
             pacer.lastInjectAt = now;
             pacer.lastX = x;
             pacer.lastY = y;
@@ -663,10 +672,10 @@ async function injectInput(serial, action, data) {
             lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
             sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
           } else {
-            // Coalesce bursty TCP arrivals to >=14ms spacing so Android VelocityTracker never spikes to max fling
+            // Coalesce bursty TCP arrivals to >=10ms spacing so Android VelocityTracker never spikes
             pacer.pendingMove = { x, y, w: targetW, h: targetH };
             if (!pacer.timer) {
-              const wait = Math.max(4, 14 - elapsed);
+              const wait = Math.max(4, 10 - elapsed);
               pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
             }
           }
@@ -674,10 +683,10 @@ async function injectInput(serial, action, data) {
         }
         case 'touch_up': {
           const pacer = touchPacers.get(serial);
-          if (pacer && (pacer.timer || pacer.pendingMove || (pacer.moved && Date.now() - pacer.lastInjectAt < 12))) {
+          if (pacer && (pacer.timer || pacer.pendingMove || (pacer.moved && Date.now() - pacer.lastInjectAt < 10))) {
             pacer.pendingUp = { x, y, w: targetW, h: targetH };
             if (!pacer.timer) {
-              const wait = Math.max(4, 14 - (Date.now() - pacer.lastInjectAt));
+              const wait = Math.max(4, 10 - (Date.now() - pacer.lastInjectAt));
               pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
             }
           } else {
@@ -1034,11 +1043,11 @@ function connectWebSocket() {
         }
       }, 8000);
 
-      // Connection watchdog: if no activity / pong in 30s, force instant clean reconnect
+      // Connection watchdog: if no activity / pong in 50s, force instant clean reconnect
       if (watchdogTimer) clearInterval(watchdogTimer);
       watchdogTimer = setInterval(() => {
-        if (ws && ws.readyState === 1 && Date.now() - lastActivityTime > 30000) {
-          console.warn('[StreamBridge] ⚠️ Keepalive watchdog timeout (no activity in 30s). Re-syncing stream...');
+        if (ws && ws.readyState === 1 && Date.now() - lastActivityTime > 50000) {
+          console.warn('[StreamBridge] ⚠️ Keepalive watchdog timeout (no activity in 50s). Re-syncing stream...');
           try { ws.terminate ? ws.terminate() : ws.close(); } catch (e) {}
         }
       }, 5000);
@@ -2004,12 +2013,43 @@ async function sendHeartbeat() {
   }
 }
 
+// Auto-update runner from cloud controller when idle so bridges stay in sync automatically
+async function checkAgentSelfUpdate() {
+  if (streamingToCloud.size > 0) return; // Never interrupt an active viewer stream
+  try {
+    const crypto = require('crypto');
+    const resp = await fetch(`${config.backendUrl}/api/enrollment/download-runner`);
+    if (!resp.ok) return;
+    const remoteText = await resp.text();
+    if (!remoteText || remoteText.length < 5000 || !remoteText.includes('VERTEX SAAS')) return;
+    const localText = fs.readFileSync(__filename, 'utf8');
+    const remoteHash = crypto.createHash('sha256').update(remoteText).digest('hex');
+    const localHash = crypto.createHash('sha256').update(localText).digest('hex');
+    if (remoteHash !== localHash) {
+      console.log('[Agent] 🔄 Newer agent bridge detected on cloud server. Updating and restarting...');
+      const tmpFile = `${__filename}.tmp`;
+      fs.writeFileSync(tmpFile, remoteText, 'utf8');
+      fs.renameSync(tmpFile, __filename);
+      if (process.env.VERTEX_AUTO_RESTART === '1') {
+        for (const s of activeStreams.values()) { try { s.stop(); } catch (e) {} }
+        try { if (ws) ws.close(); } catch (e) {}
+        try { lockServer.close(); } catch (e) {}
+        process.exit(42);
+      } else {
+        console.log('[Agent] ✅ Updated bridge saved on disk. Restart the agent window to activate.');
+      }
+    }
+  } catch (e) {}
+}
+
 // Start agent
 console.log('[Agent] Initializing background polling loops (Device discovery every 5s)...');
 connectWebSocket();
 discoverAndSync();
 setInterval(discoverAndSync, 5000);
 setInterval(sendHeartbeat, 10000);
+setTimeout(checkAgentSelfUpdate, 20000);
+setInterval(checkAgentSelfUpdate, 15 * 60 * 1000);
 
 console.log('===============================================================================');
 console.log('       🟢 VERTEX SAAS AGENT IS OPERATIONAL & MONITORING LIVE ACTIVITY          ');

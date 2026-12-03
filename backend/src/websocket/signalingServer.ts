@@ -18,6 +18,7 @@ interface DeviceRoom {
   lastHeader?: Buffer;
   lastKeyframe?: Buffer;
   altId?: string | null;
+  activeController?: { session: ClientSession; expiresAt: number };
 }
 
 function isH264ConfigOrKeyframe(buf: Buffer): { isConfig: boolean; isCritical: boolean } {
@@ -725,6 +726,26 @@ export class SignalingServer {
             // Forward them IMMEDIATELY with zero processing overhead so drags feel instant.
             const targetDevId = msg.deviceId || deviceId;
             const action = msg.action;
+            const nowMs = Date.now();
+
+            // Prevent two tabs/viewers from interleaving touch events mid-gesture on the same device
+            if (action === 'touch_down') {
+              room.activeController = { session, expiresAt: nowMs + 2500 };
+            } else if (action === 'touch_move' || action === 'touch_up') {
+              if (
+                room.activeController &&
+                room.activeController.session !== session &&
+                room.activeController.session.ws.readyState === WebSocket.OPEN &&
+                nowMs < room.activeController.expiresAt
+              ) {
+                break;
+              }
+              if (action === 'touch_move' && room.activeController?.session === session) {
+                room.activeController.expiresAt = nowMs + 2500;
+              } else if (action === 'touch_up' && room.activeController?.session === session) {
+                room.activeController = undefined;
+              }
+            }
 
             if (action === 'touch_down' || action === 'touch_move' || action === 'touch_up' ||
                 action === 'scroll' || action === 'tap' || action === 'key_event' ||
@@ -816,6 +837,9 @@ export class SignalingServer {
       // SECURITY: Do not log viewer disconnections
       // console.log(`[SignalingServer] Viewer left device ${deviceId}`);
       room.viewers.delete(session);
+      if (room.activeController?.session === session) {
+        room.activeController = undefined;
+      }
       const altId = dev ? (dev.id === deviceId ? dev.adb_serial : dev.id) : null;
       const altRoom = altId ? this.deviceRooms.get(altId) : null;
       if (altRoom) altRoom.viewers.delete(session);
