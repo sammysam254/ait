@@ -30,3 +30,6 @@ netlify.env
 # Windows agent temp files
 windows-agent/dist/
 agent_config.json
+
+# Runtime persistent server state (never overwrite production data via git)
+backend/data/
