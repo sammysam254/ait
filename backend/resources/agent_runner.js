@@ -612,7 +612,7 @@ function flushTouchPacer(serial) {
     sendScrcpyTouch(sock, 2, mv.x, mv.y, mv.w, mv.h);
 
     if (pacer.pendingUp) {
-      const settleMs = pacer.emaSpeed >= 900 ? 26 : 0;
+      const settleMs = pacer.emaSpeed >= 900 ? (18 + Math.floor(Math.random() * 14)) : 0;
       if (settleMs > 0) {
         pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
       } else {
@@ -710,10 +710,11 @@ async function injectInput(serial, action, data) {
                 pacer.timer = setTimeout(() => flushTouchPacer(serial), 2);
               }
             } else if (pacer.emaSpeed >= 900) {
-              // Fast mouse/touch flick: settle gently at release coordinates (~26ms) so Android doesn't fling 10 screens
+              // Fast mouse/touch flick: natural variable thumb-settle (18-31ms) avoids both rocket flings and fixed robot timing
               sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
               pacer.pendingUp = { x, y, w: targetW, h: targetH };
-              pacer.timer = setTimeout(() => flushTouchPacer(serial), 26);
+              const settleMs = 18 + Math.floor(Math.random() * 14);
+              pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
             } else {
               clearTouchPacer(serial);
               lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
