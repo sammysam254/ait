@@ -1,0 +1,366 @@
+{
+  "profiles": {
+    "11111111-1111-1111-1111-111111111111": {
+      "id": "11111111-1111-1111-1111-111111111111",
+      "email": "sammyseth260@gmail.com",
+      "full_name": "Sammy Seth (Super Admin)",
+      "system_role": "admin",
+      "created_at": "2026-11-30T13:28:01.056Z",
+      "updated_at": "2026-11-30T13:28:01.057Z"
+    },
+    "e82a6390-88ca-469a-a6e0-424304680c66": {
+      "id": "e82a6390-88ca-469a-a6e0-424304680c66",
+      "email": "customer-1@example.com",
+      "full_name": "Customer 1",
+      "system_role": "customer",
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.339Z",
+      "updated_at": "2026-11-30T13:28:02.339Z"
+    },
+    "260e5d3c-75da-4859-a1d9-922b27027878": {
+      "id": "260e5d3c-75da-4859-a1d9-922b27027878",
+      "email": "customer-2@example.com",
+      "full_name": "Customer 2",
+      "system_role": "customer",
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.340Z",
+      "updated_at": "2026-11-30T13:28:02.340Z"
+    },
+    "6ba6b608-e327-4b5b-beaf-ea45ac07fa32": {
+      "id": "6ba6b608-e327-4b5b-beaf-ea45ac07fa32",
+      "email": "customer-3@example.com",
+      "full_name": "Customer 3",
+      "system_role": "customer",
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.340Z",
+      "updated_at": "2026-11-30T13:28:02.340Z"
+    },
+    "75cfcf4c-8ab5-4276-87f8-9715dd7096e2": {
+      "id": "75cfcf4c-8ab5-4276-87f8-9715dd7096e2",
+      "email": "customer-4@example.com",
+      "full_name": "Customer 4",
+      "system_role": "customer",
+      "account_status": "temporarily_suspended",
+      "created_at": "2026-11-30T13:28:02.340Z",
+      "updated_at": "2026-11-30T13:28:02.344Z",
+      "suspension_reason": "Rule TOS_A2_PIN_BRUTE_FORCE (ToS §4 (Sharing URLs & Access Controls)) triggered on pin_verification_failed from sharing_pin_api. Risk=60, Confidence=85.",
+      "suspended_at": "2026-11-30T13:28:02.344Z"
+    },
+    "e9b7cc16-379e-481b-95fa-085e35ef427c": {
+      "id": "e9b7cc16-379e-481b-95fa-085e35ef427c",
+      "email": "customer-5-victim@example.com",
+      "full_name": "Customer 5-victim",
+      "system_role": "customer",
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.347Z",
+      "updated_at": "2026-11-30T13:28:02.347Z"
+    },
+    "bc51049f-309e-4396-a6d2-568252e1de81": {
+      "id": "bc51049f-309e-4396-a6d2-568252e1de81",
+      "email": "customer-5-attacker@example.com",
+      "full_name": "Customer 5-attacker",
+      "system_role": "customer",
+      "account_status": "warning",
+      "created_at": "2026-11-30T13:28:02.347Z",
+      "updated_at": "2026-11-30T13:28:02.348Z"
+    },
+    "1078c15c-ff31-499d-90cc-5e133782fb38": {
+      "id": "1078c15c-ff31-499d-90cc-5e133782fb38",
+      "email": "customer-6@example.com",
+      "full_name": "Customer 6",
+      "system_role": "customer",
+      "account_status": "temporarily_suspended",
+      "created_at": "2026-11-30T13:28:02.350Z",
+      "updated_at": "2026-11-30T13:28:02.350Z",
+      "suspension_reason": "Rule TOS_C3_API_EXPLOIT_COMPROMISE (ToS §10 (Platform Security & Vulnerability Exploitation)) triggered on api_exploit_confirmed from api_gateway. Risk=100, Confidence=75.",
+      "suspended_at": "2026-11-30T13:28:02.350Z"
+    },
+    "a011b3a4-0091-469e-b0c2-f7b1dd4ba53b": {
+      "id": "a011b3a4-0091-469e-b0c2-f7b1dd4ba53b",
+      "email": "customer-7@example.com",
+      "full_name": "Customer 7",
+      "system_role": "customer",
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.353Z",
+      "updated_at": "2026-11-30T13:28:02.353Z"
+    },
+    "6f6f9b97-c528-48bb-9e2b-e19ab7a2a3c4": {
+      "id": "6f6f9b97-c528-48bb-9e2b-e19ab7a2a3c4",
+      "email": "customer-8@example.com",
+      "full_name": "Customer 8",
+      "system_role": "customer",
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.355Z",
+      "updated_at": "2026-11-30T13:28:02.355Z"
+    },
+    "ba2284c6-d1cc-4d65-9568-7d698f2ec7d5": {
+      "id": "ba2284c6-d1cc-4d65-9568-7d698f2ec7d5",
+      "email": "customer-9@example.com",
+      "full_name": "Customer 9",
+      "system_role": "customer",
+      "account_status": "temporarily_suspended",
+      "created_at": "2026-11-30T13:28:02.355Z",
+      "updated_at": "2026-11-30T13:28:02.355Z",
+      "suspension_reason": "Rule TOS_C1_CREDENTIAL_THEFT (ToS §8 (Security Manipulation & Secret Protection)) triggered on credential_theft_attempt from api_gateway. Risk=85, Confidence=75.",
+      "suspended_at": "2026-11-30T13:28:02.355Z"
+    }
+  },
+  "organizations": {
+    "aaaa0000-0000-0000-0000-000000000001": {
+      "id": "aaaa0000-0000-0000-0000-000000000001",
+      "name": "Vertex SaaS Global Operations",
+      "slug": "vertex-global",
+      "owner_id": "11111111-1111-1111-1111-111111111111",
+      "plan": "enterprise",
+      "max_devices": 1000,
+      "max_agents": 100,
+      "subscription_status": "active",
+      "terms_accepted": true,
+      "terms_accepted_at": "2026-11-30T13:28:01.057Z",
+      "current_period_start": "2026-11-30T13:28:01.057Z",
+      "current_period_end": "2036-11-27T13:28:01.057Z",
+      "created_at": "2026-11-30T13:28:01.057Z",
+      "updated_at": "2026-11-30T13:28:01.057Z"
+    },
+    "34cfe9d9-c754-46db-a578-fdb5e9fbdeb0": {
+      "id": "34cfe9d9-c754-46db-a578-fdb5e9fbdeb0",
+      "name": "Org 1",
+      "slug": "org-1",
+      "owner_id": "e82a6390-88ca-469a-a6e0-424304680c66",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.339Z",
+      "updated_at": "2026-11-30T13:28:02.339Z"
+    },
+    "71699f97-b3b1-423c-8352-6921469e0539": {
+      "id": "71699f97-b3b1-423c-8352-6921469e0539",
+      "name": "Org 2",
+      "slug": "org-2",
+      "owner_id": "260e5d3c-75da-4859-a1d9-922b27027878",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.340Z",
+      "updated_at": "2026-11-30T13:28:02.340Z"
+    },
+    "43f86702-6bfa-4774-b693-f50f02b96b9d": {
+      "id": "43f86702-6bfa-4774-b693-f50f02b96b9d",
+      "name": "Org 3",
+      "slug": "org-3",
+      "owner_id": "6ba6b608-e327-4b5b-beaf-ea45ac07fa32",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.340Z",
+      "updated_at": "2026-11-30T13:28:02.340Z"
+    },
+    "058d0e3d-0342-4be5-b6d7-8e71662878cc": {
+      "id": "058d0e3d-0342-4be5-b6d7-8e71662878cc",
+      "name": "Org 4",
+      "slug": "org-4",
+      "owner_id": "75cfcf4c-8ab5-4276-87f8-9715dd7096e2",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "temporarily_suspended",
+      "created_at": "2026-11-30T13:28:02.340Z",
+      "updated_at": "2026-11-30T13:28:02.344Z"
+    },
+    "b23c9f78-0573-41f7-b3e8-6792987b1be8": {
+      "id": "b23c9f78-0573-41f7-b3e8-6792987b1be8",
+      "name": "Org 5-victim",
+      "slug": "org-5-victim",
+      "owner_id": "e9b7cc16-379e-481b-95fa-085e35ef427c",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.347Z",
+      "updated_at": "2026-11-30T13:28:02.347Z"
+    },
+    "7c537c89-7458-4a52-884b-4fd9c941d96c": {
+      "id": "7c537c89-7458-4a52-884b-4fd9c941d96c",
+      "name": "Org 5-attacker",
+      "slug": "org-5-attacker",
+      "owner_id": "bc51049f-309e-4396-a6d2-568252e1de81",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "warning",
+      "created_at": "2026-11-30T13:28:02.347Z",
+      "updated_at": "2026-11-30T13:28:02.348Z"
+    },
+    "440c4a67-753f-4b0d-8166-822a959ea283": {
+      "id": "440c4a67-753f-4b0d-8166-822a959ea283",
+      "name": "Org 6",
+      "slug": "org-6",
+      "owner_id": "1078c15c-ff31-499d-90cc-5e133782fb38",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "temporarily_suspended",
+      "created_at": "2026-11-30T13:28:02.350Z",
+      "updated_at": "2026-11-30T13:28:02.350Z"
+    },
+    "9c516c37-4871-47f1-8536-8d3fcdabd1e6": {
+      "id": "9c516c37-4871-47f1-8536-8d3fcdabd1e6",
+      "name": "Org 7",
+      "slug": "org-7",
+      "owner_id": "a011b3a4-0091-469e-b0c2-f7b1dd4ba53b",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.353Z",
+      "updated_at": "2026-11-30T13:28:02.353Z"
+    },
+    "97487fe5-e473-4034-b857-05703740ab3d": {
+      "id": "97487fe5-e473-4034-b857-05703740ab3d",
+      "name": "Org 8",
+      "slug": "org-8",
+      "owner_id": "6f6f9b97-c528-48bb-9e2b-e19ab7a2a3c4",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "active",
+      "created_at": "2026-11-30T13:28:02.355Z",
+      "updated_at": "2026-11-30T13:28:02.355Z"
+    },
+    "09a57d54-3e37-4bec-95c8-67078725e1b3": {
+      "id": "09a57d54-3e37-4bec-95c8-67078725e1b3",
+      "name": "Org 9",
+      "slug": "org-9",
+      "owner_id": "ba2284c6-d1cc-4d65-9568-7d698f2ec7d5",
+      "plan": "starter",
+      "max_devices": 10,
+      "max_agents": 3,
+      "account_status": "temporarily_suspended",
+      "created_at": "2026-11-30T13:28:02.355Z",
+      "updated_at": "2026-11-30T13:28:02.355Z"
+    }
+  },
+  "agents": {
+    "ad04bbf5-6db8-4728-a47a-503ecdb5ef9f": {
+      "id": "ad04bbf5-6db8-4728-a47a-503ecdb5ef9f",
+      "organization_id": "aaaa0000-0000-0000-0000-000000000001",
+      "computer_name": "Windows Host Agent",
+      "os_version": "Windows 11",
+      "arch": "x64",
+      "agent_version": "1.0.0",
+      "ip_address": "127.0.0.1",
+      "status": "online",
+      "auth_token_hash": "",
+      "last_heartbeat": "2026-11-30T13:28:01.057Z",
+      "created_at": "2026-11-30T13:28:01.057Z",
+      "updated_at": "2026-11-30T13:28:01.057Z"
+    },
+    "18f8cf3c-84f8-47df-a544-64e6d7fec7ac": {
+      "id": "18f8cf3c-84f8-47df-a544-64e6d7fec7ac",
+      "organization_id": "9c516c37-4871-47f1-8536-8d3fcdabd1e6",
+      "computer_name": "HOST-7",
+      "os_version": "Windows 11",
+      "arch": "x64",
+      "agent_version": "1.0.0",
+      "ip_address": "127.0.0.1",
+      "status": "revoked",
+      "auth_token_hash": "hash-7",
+      "last_heartbeat": "2026-11-30T13:28:02.353Z",
+      "created_at": "2026-11-30T13:28:02.353Z",
+      "updated_at": "2026-11-30T13:28:02.354Z"
+    },
+    "0312f9b1-71ad-4b8a-8034-3626c04c361b": {
+      "id": "0312f9b1-71ad-4b8a-8034-3626c04c361b",
+      "organization_id": "09a57d54-3e37-4bec-95c8-67078725e1b3",
+      "computer_name": "HOST-9",
+      "os_version": "Windows 11",
+      "arch": "x64",
+      "agent_version": "1.0.0",
+      "ip_address": "127.0.0.1",
+      "status": "online",
+      "auth_token_hash": "hash-9",
+      "last_heartbeat": "2026-11-30T13:28:02.355Z",
+      "created_at": "2026-11-30T13:28:02.355Z",
+      "updated_at": "2026-11-30T13:28:02.355Z"
+    }
+  },
+  "enrollmentTokens": {},
+  "devices": {
+    "4a757ef5-da19-56ce-929a-3d08aff71cdb": {
+      "id": "4a757ef5-da19-56ce-929a-3d08aff71cdb",
+      "organization_id": "aaaa0000-0000-0000-0000-000000000001",
+      "agent_id": "ad04bbf5-6db8-4728-a47a-503ecdb5ef9f",
+      "adb_serial": "R8YWA0A09JW",
+      "device_name": "samsung SM-A042F",
+      "model": "SM-A042F",
+      "manufacturer": "samsung",
+      "android_version": "14",
+      "sdk_version": 34,
+      "screen_width": 720,
+      "screen_height": 1600,
+      "screen_density": 300,
+      "connection_type": "usb",
+      "status": "online",
+      "last_seen": "2026-11-30T13:28:01.057Z",
+      "created_at": "2026-11-30T13:28:01.057Z",
+      "updated_at": "2026-11-30T13:28:01.057Z"
+    },
+    "fd1eb17d-8ddd-4b39-afb8-4c48dd2a1a08": {
+      "id": "fd1eb17d-8ddd-4b39-afb8-4c48dd2a1a08",
+      "organization_id": "b23c9f78-0573-41f7-b3e8-6792987b1be8",
+      "agent_id": "34b6bc56-0184-4a0b-9355-76322c6cc4b3",
+      "adb_serial": "VICTIM123",
+      "device_name": "Victim Phone",
+      "model": "SM-S918B",
+      "manufacturer": "samsung",
+      "android_version": "14",
+      "sdk_version": 34,
+      "screen_width": 1080,
+      "screen_height": 2400,
+      "screen_density": 420,
+      "connection_type": "usb",
+      "status": "online",
+      "last_seen": "2026-11-30T13:28:02.347Z",
+      "created_at": "2026-11-30T13:28:02.347Z",
+      "updated_at": "2026-11-30T13:28:02.347Z"
+    }
+  },
+  "deviceShares": {
+    "63f141d1-4ea5-44e1-a828-c362e503b255": {
+      "id": "63f141d1-4ea5-44e1-a828-c362e503b255",
+      "organization_id": "09a57d54-3e37-4bec-95c8-67078725e1b3",
+      "device_id": "fda90ea3-0202-434a-b4c4-6a85caec8837",
+      "share_token": "share-tok-9",
+      "pin_hash": "pinhash",
+      "pin_preview": "1234",
+      "allow_control": true,
+      "expires_at": "2026-11-30T14:28:02.355Z",
+      "max_uses": 10,
+      "current_uses": 0,
+      "failed_attempts": 0,
+      "is_revoked": true,
+      "created_at": "2026-11-30T13:28:02.355Z",
+      "updated_at": "2026-11-30T13:28:02.355Z"
+    }
+  },
+  "assignedUsers": {},
+  "deviceAssignments": {},
+  "invitations": {},
+  "organizationDomains": {},
+  "auditLogs": [
+    {
+      "id": "init-audit-log-01",
+      "organization_id": "aaaa0000-0000-0000-0000-000000000001",
+      "action": "PLATFORM_INITIALIZED",
+      "resource_type": "system",
+      "details": {
+        "superAdmin": "sammyseth260@gmail.com",
+        "mode": "production"
+      },
+      "created_at": "2026-11-30T13:28:01.057Z"
+    }
+  ]
+}

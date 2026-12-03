@@ -1242,13 +1242,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     pendingMoveRef.current = coords;
 
-    // Throttle touch_move to ~30Hz (32ms) so swipes feel instant without flooding WAN WebSocket queues
+    // RAF-paced touch_move: fires at the display refresh rate (~60Hz / 16ms).
+    // The old 32ms hard gate inside the RAF callback halved the effective rate to ~30Hz,
+    // producing visibly choppy drags. Removing the ms gate lets RAF alone pace the send.
     if (rafIdRef.current === null) {
       rafIdRef.current = requestAnimationFrame(() => {
         rafIdRef.current = null;
-        const nowMs = performance.now();
-        if (pendingMoveRef.current && pointerDownPosRef.current && nowMs - lastMoveSentRef.current >= 32) {
-          lastMoveSentRef.current = nowMs;
+        if (pendingMoveRef.current && pointerDownPosRef.current) {
+          lastMoveSentRef.current = performance.now();
           sendInput('touch_move', pendingMoveRef.current);
           pendingMoveRef.current = null;
         }

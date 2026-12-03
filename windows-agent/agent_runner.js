@@ -556,7 +556,7 @@ const lastTouchState = new Map(); // serial -> { isDown, x, y, width, height, ti
 setInterval(() => {
   const now = Date.now();
   for (const [serial, state] of lastTouchState.entries()) {
-    if (state.isDown && now - state.time > 4000) {
+    if (state.isDown && now - state.time > 1500) {
       const sock = controlSockets.get(serial);
       if (sock && !sock.destroyed) {
         sendScrcpyTouch(sock, 1, state.x, state.y, state.width, state.height);
@@ -588,7 +588,10 @@ async function injectInput(serial, action, data) {
       switch (action) {
         case 'touch_down': {
           const prev = lastTouchState.get(serial);
-          if (prev && prev.isDown) {
+          // Only send a cleanup UP if the previous touch is genuinely orphaned (no UP received
+          // within 300ms). A normal rapid re-tap will already have sent its own touch_up, so
+          // sending another UP here would create a phantom "fighting up" ghost at the old coords.
+          if (prev && prev.isDown && (Date.now() - prev.time) > 300) {
             sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height);
           }
           lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: Date.now() });

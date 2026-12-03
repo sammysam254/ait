@@ -719,11 +719,33 @@ export class SignalingServer {
               return;
             }
 
-            // Direct zero-latency pass-through for interactive streaming touch controls
-            const targetDevId = msg.deviceId || deviceId;
-            let humanizedData = msg.data;
+            if (!agentSession) break;
 
-            if (msg.action === 'swipe' && msg.data?.x1 !== undefined) {
+            // Fast-path: touch_down / touch_move / touch_up are on the ultra-hot path.
+            // Forward them IMMEDIATELY with zero processing overhead so drags feel instant.
+            const targetDevId = msg.deviceId || deviceId;
+            const action = msg.action;
+
+            if (action === 'touch_down' || action === 'touch_move' || action === 'touch_up' ||
+                action === 'scroll' || action === 'tap' || action === 'key_event' ||
+                action === 'back' || action === 'home' || action === 'recents' ||
+                action === 'power' || action === 'volume_up' || action === 'volume_down' ||
+                action === 'rotate' || action === 'reboot') {
+              // Zero-latency pass-through — no extra processing
+              room.agent = agentSession;
+              agentSession.ws.send(JSON.stringify({
+                type: 'control-input',
+                deviceId: targetDevId,
+                serial: serial || (dev ? dev.adb_serial : ''),
+                action,
+                data: msg.data,
+              }));
+              break;
+            }
+
+            // Slow-path: apply optional humanization only for dedicated swipe/text actions
+            let humanizedData = msg.data;
+            if (action === 'swipe' && msg.data?.x1 !== undefined) {
               const path = DeviceAntiDetectionService.generateNaturalSwipePath(
                 msg.data.x1,
                 msg.data.y1,
@@ -731,22 +753,19 @@ export class SignalingServer {
                 msg.data.y2
               );
               humanizedData = { ...msg.data, path };
-            } else if (msg.action === 'text' && msg.data?.text) {
+            } else if (action === 'text' && msg.data?.text) {
               const pattern = DeviceAntiDetectionService.generateRealisticTypingPattern(msg.data.text);
               humanizedData = { ...msg.data, pattern };
             }
 
-            // Forward IMMEDIATELY with zero latency
-            if (agentSession) {
-              room.agent = agentSession;
-              agentSession.ws.send(JSON.stringify({
-                type: 'control-input',
-                deviceId: targetDevId,
-                serial: serial || (dev ? dev.adb_serial : ''),
-                action: msg.action,
-                data: humanizedData,
-              }));
-            }
+            room.agent = agentSession;
+            agentSession.ws.send(JSON.stringify({
+              type: 'control-input',
+              deviceId: targetDevId,
+              serial: serial || (dev ? dev.adb_serial : ''),
+              action,
+              data: humanizedData,
+            }));
             break;
           }
 
