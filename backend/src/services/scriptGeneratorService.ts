@@ -312,6 +312,14 @@ if %errorLevel% neq 0 (
     cmd /k
 )
 
+REM Install lightweight ws library once for true TCP_NODELAY zero-lag WebSocket transport
+if not exist "%VERTEX_DIR%\\node_modules\\ws\\package.json" (
+    echo [*] Enabling low-latency WebSocket transport...
+    pushd "%VERTEX_DIR%"
+    call npm install --no-save --no-audit --no-fund --silent ws >nul 2>&1
+    popd
+)
+
 echo.
 echo ===============================================================================
 echo [SUCCESS] SETUP COMPLETE - STARTING LIVE LOG MONITORING

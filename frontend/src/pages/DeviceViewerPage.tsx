@@ -802,9 +802,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               videoRef.current.play().catch(() => { });
             }
 
-            // Smooth Low-Latency Live-Edge Sync: avoids micro-seeking back/forth during active swipes
+            // Ultra-responsive live-edge sync: keeps video within ~60-150ms of live without micro-stutter
             const nowTs = performance.now();
-            if (nowTs - lastSyncCheckRef.current >= 100) {
+            if (nowTs - lastSyncCheckRef.current >= 60) {
               lastSyncCheckRef.current = nowTs;
               if (videoRef.current && videoRef.current.buffered.length > 0) {
                 const buf = videoRef.current.buffered;
@@ -816,16 +816,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                     try { jmuxerRef.current.clearBuffer(); } catch (e) { }
                   }
                   videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.04);
+                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.02);
                   if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                     const currentDeviceId = activeDeviceIdRef.current || id;
                     wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
                   }
-                } else if (drift > 0.5) {
+                } else if (drift > 0.22) {
                   videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.04);
-                } else if (drift > 0.12) {
-                  videoRef.current.playbackRate = 1.08;
+                  videoRef.current.currentTime = Math.max(0, liveEdge - 0.02);
+                } else if (drift > 0.06) {
+                  videoRef.current.playbackRate = 1.18;
                 } else if (videoRef.current.playbackRate !== 1.0) {
                   videoRef.current.playbackRate = 1.0;
                 }
@@ -1252,6 +1252,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!isPointerDraggingRef.current) {
       if (dist < 3) return;
       isPointerDraggingRef.current = true;
+      // Send initial drag move immediately (0ms) without waiting for next rAF frame
+      lastMoveSentRef.current = performance.now();
+      sendInput('touch_move', coords);
+      return;
     }
 
     pendingMoveRef.current = coords;

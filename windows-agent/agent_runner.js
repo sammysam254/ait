@@ -600,16 +600,28 @@ function flushTouchPacer(serial) {
   if (pacer.pendingMove) {
     const mv = pacer.pendingMove;
     pacer.pendingMove = null;
-    pacer.lastInjectAt = Date.now();
+    const now = Date.now();
+    const dt = Math.max(8, now - pacer.lastInjectAt);
+    const stepSpeed = (Math.hypot(mv.x - pacer.lastX, mv.y - pacer.lastY) * 1000) / dt;
+    pacer.emaSpeed = pacer.emaSpeed * 0.5 + stepSpeed * 0.5;
+    pacer.lastInjectAt = now;
     pacer.lastX = mv.x;
     pacer.lastY = mv.y;
     pacer.moved = true;
-    lastTouchState.set(serial, { isDown: true, x: mv.x, y: mv.y, width: mv.w, height: mv.h, time: pacer.lastInjectAt });
+    lastTouchState.set(serial, { isDown: true, x: mv.x, y: mv.y, width: mv.w, height: mv.h, time: now });
     sendScrcpyTouch(sock, 2, mv.x, mv.y, mv.w, mv.h);
 
     if (pacer.pendingUp) {
-      // Wait 10ms after the last move before ACTION_UP so Android VelocityTracker sees natural dt
-      pacer.timer = setTimeout(() => flushTouchPacer(serial), 10);
+      const settleMs = pacer.emaSpeed >= 900 ? 26 : 0;
+      if (settleMs > 0) {
+        pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
+      } else {
+        const up = pacer.pendingUp;
+        pacer.pendingUp = null;
+        lastTouchState.set(serial, { isDown: false, x: up.x, y: up.y, width: up.w, height: up.h, time: Date.now() });
+        sendScrcpyTouch(sock, 1, up.x, up.y, up.w, up.h);
+        touchPacers.delete(serial);
+      }
     }
     return;
   }
@@ -651,7 +663,7 @@ async function injectInput(serial, action, data) {
             sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height);
           }
           const now = Date.now();
-          touchPacers.set(serial, { lastInjectAt: now, lastX: x, lastY: y, timer: null, pendingMove: null, pendingUp: null, moved: false });
+          touchPacers.set(serial, { lastInjectAt: now, lastX: x, lastY: y, emaSpeed: 0, timer: null, pendingMove: null, pendingUp: null, moved: false });
           lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
           sendScrcpyTouch(sock, 0, x, y, targetW, targetH);
           return true;
@@ -660,11 +672,14 @@ async function injectInput(serial, action, data) {
           const now = Date.now();
           let pacer = touchPacers.get(serial);
           if (!pacer) {
-            pacer = { lastInjectAt: 0, lastX: x, lastY: y, timer: null, pendingMove: null, pendingUp: null, moved: false };
+            pacer = { lastInjectAt: 0, lastX: x, lastY: y, emaSpeed: 0, timer: null, pendingMove: null, pendingUp: null, moved: false };
             touchPacers.set(serial, pacer);
           }
           const elapsed = now - pacer.lastInjectAt;
-          if (!pacer.timer && elapsed >= 10) {
+          if (!pacer.timer && elapsed >= 6) {
+            const dt = Math.max(8, elapsed);
+            const stepSpeed = (Math.hypot(x - pacer.lastX, y - pacer.lastY) * 1000) / dt;
+            pacer.emaSpeed = pacer.emaSpeed * 0.5 + stepSpeed * 0.5;
             pacer.lastInjectAt = now;
             pacer.lastX = x;
             pacer.lastY = y;
@@ -672,10 +687,10 @@ async function injectInput(serial, action, data) {
             lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
             sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
           } else {
-            // Coalesce bursty TCP arrivals to >=10ms spacing so Android VelocityTracker never spikes
+            // Coalesce bursty TCP arrivals (>=6ms) so VelocityTracker never sees 0.1ms spikes
             pacer.pendingMove = { x, y, w: targetW, h: targetH };
             if (!pacer.timer) {
-              const wait = Math.max(4, 10 - elapsed);
+              const wait = Math.max(2, 6 - elapsed);
               pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
             }
           }
@@ -683,11 +698,26 @@ async function injectInput(serial, action, data) {
         }
         case 'touch_up': {
           const pacer = touchPacers.get(serial);
-          if (pacer && (pacer.timer || pacer.pendingMove || (pacer.moved && Date.now() - pacer.lastInjectAt < 10))) {
-            pacer.pendingUp = { x, y, w: targetW, h: targetH };
-            if (!pacer.timer) {
-              const wait = Math.max(4, 10 - (Date.now() - pacer.lastInjectAt));
-              pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
+          if (pacer && pacer.moved) {
+            const now = Date.now();
+            const dt = Math.max(8, now - pacer.lastInjectAt);
+            const finalSpeed = (Math.hypot(x - pacer.lastX, y - pacer.lastY) * 1000) / dt;
+            pacer.emaSpeed = Math.max(pacer.emaSpeed, finalSpeed);
+
+            if (pacer.timer || pacer.pendingMove) {
+              pacer.pendingUp = { x, y, w: targetW, h: targetH };
+              if (!pacer.timer) {
+                pacer.timer = setTimeout(() => flushTouchPacer(serial), 2);
+              }
+            } else if (pacer.emaSpeed >= 900) {
+              // Fast mouse/touch flick: settle gently at release coordinates (~26ms) so Android doesn't fling 10 screens
+              sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
+              pacer.pendingUp = { x, y, w: targetW, h: targetH };
+              pacer.timer = setTimeout(() => flushTouchPacer(serial), 26);
+            } else {
+              clearTouchPacer(serial);
+              lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
+              sendScrcpyTouch(sock, 1, x, y, targetW, targetH);
             }
           } else {
             clearTouchPacer(serial);
