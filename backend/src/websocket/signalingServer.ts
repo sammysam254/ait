@@ -443,13 +443,13 @@ export class SignalingServer {
 
     const buffered = viewer.ws.bufferedAmount;
     const inFlight = viewer.inFlightFrames || 0;
-    if (isAudio && (buffered > 32 * 1024 || inFlight >= 4)) return;
-    if (!isAudio && !isCritical && (buffered > 512 * 1024 || inFlight >= 48)) {
-      // Only drop on true severe congestion; wait for natural 1s IDR keyframe instead of firing RESET_VIDEO (which freezes MediaCodec!)
+    if (isAudio && (buffered > 24 * 1024 || inFlight >= 3)) return;
+    if (!isAudio && !isCritical && (buffered > 96 * 1024 || inFlight >= 10)) {
+      // Keep max queue <150ms; GOP-aware awaitingKeyframe prevents scratches and recovers on next 1s natural IDR
       viewer.awaitingKeyframe = true;
       return;
     }
-    if (!isAudio && isCritical && (buffered > 1024 * 1024 || inFlight >= 64)) {
+    if (!isAudio && isCritical && (buffered > 384 * 1024 || inFlight >= 20)) {
       viewer.awaitingKeyframe = true;
       return;
     }

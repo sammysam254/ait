@@ -1910,8 +1910,8 @@ function startStream(deviceId, targetSerial) {
           } else {
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
-              // 512KB ceiling across multi-phone host + GOP-aware drop: never drop screen-transition P-frames!
-              if (ws.bufferedAmount <= 512 * 1024) {
+              // 96KB ceiling + GOP-aware drop: keeps max queue <150ms while never breaking mid-GOP P-frame chain!
+              if (ws.bufferedAmount <= 96 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
