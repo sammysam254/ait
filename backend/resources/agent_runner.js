@@ -1840,7 +1840,7 @@ function startStream(deviceId, targetSerial) {
 
     sock.on('data', (chunk) => {
       if (!active) return;
-      buf = Buffer.concat([buf, chunk]);
+      buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
 
       if (!parsedHeader && buf.length >= 76) {
         const deviceName = buf.subarray(0, 64).toString('utf8').replace(/\0/g, '');
@@ -1903,7 +1903,12 @@ function startStream(deviceId, targetSerial) {
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
               const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
               if (targetDevId) {
-                try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), fullKeyframe])); } catch (e) {}
+                try {
+                  const frameOut = Buffer.allocUnsafe(36 + fullKeyframe.length);
+                  getTargetDevIdBuf(targetDevId).copy(frameOut, 0, 0, 36);
+                  fullKeyframe.copy(frameOut, 36);
+                  ws.send(frameOut);
+                } catch (e) {}
               }
             }
             if (sentUdp || streamingToCloud.has(serial)) framesSent++;
@@ -1914,7 +1919,12 @@ function startStream(deviceId, targetSerial) {
               if (ws.bufferedAmount <= 256 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
-                  try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
+                  try {
+                    const frameOut = Buffer.allocUnsafe(36 + packetData.length);
+                    getTargetDevIdBuf(targetDevId).copy(frameOut, 0, 0, 36);
+                    packetData.copy(frameOut, 36);
+                    ws.send(frameOut);
+                  } catch (e) {}
                 }
                 framesSent++;
               } else {

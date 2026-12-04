@@ -434,6 +434,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         if (!isMuted && audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
           audioCtxRef.current.resume().catch(() => { });
         }
+        if (webCodecsFramesQueueRef.current.length > 0) {
+          for (const f of webCodecsFramesQueueRef.current) {
+            try { f.close(); } catch (e) { }
+          }
+          webCodecsFramesQueueRef.current = [];
+        }
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           const currentDeviceId = activeDeviceIdRef.current || id;
           wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
@@ -960,11 +966,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 }
               },
             });
-            decoder.configure({
-              codec: targetCodec,
-              hardwareAcceleration: webCodecsSwFallbackRef.current ? 'prefer-software' : 'prefer-hardware',
-              optimizeForLatency: true,
-            });
+            // Exact ws-scrcpy v0.8.1 WebCodecs config: let Chromium select its fastest zero-copy path automatically
+            decoder.configure(
+              webCodecsSwFallbackRef.current
+                ? { codec: targetCodec, hardwareAcceleration: 'prefer-software', optimizeForLatency: true }
+                : { codec: targetCodec, optimizeForLatency: true }
+            );
             webCodecsDecoderRef.current = decoder;
             webCodecsCodecRef.current = targetCodec;
             webCodecsHasKeyRef.current = false;
