@@ -790,6 +790,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       const ctrlWs = new WebSocket(ctrlUrl);
       ctrlWs.binaryType = 'arraybuffer';
       ctrlWsRef.current = ctrlWs;
+      ctrlWs.onmessage = (ev) => {
+        if (typeof ev.data === 'string' && ev.data.includes('"pong"') && pingSentAt > 0 && !webrtcActiveRef.current) {
+          setLatency(Math.max(1, Math.round(performance.now() - pingSentAt)));
+        }
+      };
       ctrlWs.onerror = () => { };
       ctrlWs.onclose = () => {
         if (ctrlWsRef.current === ctrlWs) ctrlWsRef.current = null;
@@ -1145,14 +1150,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       startWebRtcPeer();
 
       if (pingTimer) clearInterval(pingTimer);
-      pingSentAt = performance.now();
-      try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
-      pingTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN && !webrtcActiveRef.current) {
+      const sendWsPing = () => {
+        if (webrtcActiveRef.current) return;
+        const target = (ctrlWsRef.current && ctrlWsRef.current.readyState === WebSocket.OPEN) ? ctrlWsRef.current : ws;
+        if (target && target.readyState === WebSocket.OPEN) {
           pingSentAt = performance.now();
-          try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
+          try { target.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
         }
-      }, 5000);
+      };
+      sendWsPing();
+      pingTimer = setInterval(sendWsPing, 4000);
 
       // Active watchdog: only request keyframe if no first frame arrived yet or stream truly stalled (>8s)
       if (streamPoller) clearInterval(streamPoller);

@@ -18,6 +18,7 @@ interface DeviceRoom {
   lastHeader?: Buffer;
   lastKeyframe?: Buffer;
   lastKeyframeAt?: number;
+  lastIdleNoticeAt?: number;
   altId?: string | null;
   activeController?: { session: ClientSession; expiresAt: number };
 }
@@ -41,6 +42,8 @@ interface ClientSession {
   viewerId?: string;
   webrtcActive?: boolean;
   controlOnly?: boolean;
+  audioEnabled?: boolean;
+  inFlightFrames?: number;
   role?: string;
   userId?: string;
   agentId?: string;
@@ -397,12 +400,17 @@ export class SignalingServer {
 
   private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean) {
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
+    if (isAudio && !viewer.audioEnabled) return; // Drop 1.54 Mbps raw PCM unless this viewer opted into Audio
     if (!isAudio && viewer.webrtcActive) return; // Video is flowing directly over WebRTC UDP DataChannel
     const buffered = viewer.ws.bufferedAmount;
-    if (isAudio && buffered > 16 * 1024) return;
-    if (!isAudio && !isCritical && buffered > 32 * 1024) return;
-    if (!isAudio && isCritical && buffered > 256 * 1024) return;
-    viewer.ws.send(payload);
+    const inFlight = viewer.inFlightFrames || 0;
+    if (isAudio && (buffered > 16 * 1024 || inFlight >= 2)) return;
+    if (!isAudio && !isCritical && (buffered > 32 * 1024 || inFlight >= 3)) return;
+    if (!isAudio && isCritical && (buffered > 256 * 1024 || inFlight >= 8)) return;
+    viewer.inFlightFrames = inFlight + 1;
+    viewer.ws.send(payload, () => {
+      viewer.inFlightFrames = Math.max(0, (viewer.inFlightFrames || 1) - 1);
+    });
   }
 
   private handleAgentConnection(session: ClientSession) {
@@ -469,7 +477,19 @@ export class SignalingServer {
 
           const hasRoomViewers = room.viewers.size > 0;
           const hasAltViewers = !!(altRoom && altRoom.viewers.size > 0);
-          if (!hasRoomViewers && !hasAltViewers) return;
+          if (!hasRoomViewers && !hasAltViewers) {
+            // Proactively silence idle device streams (especially older agents) so 0-viewer phones don't burn VPS CPU
+            const nowIdle = Date.now();
+            if (!room.lastIdleNoticeAt || nowIdle - room.lastIdleNoticeAt > 5000) {
+              room.lastIdleNoticeAt = nowIdle;
+              if (session.ws.readyState === WebSocket.OPEN) {
+                try {
+                  session.ws.send(JSON.stringify({ type: 'idle-stream', deviceId: targetDeviceId }));
+                } catch (e) {}
+              }
+            }
+            return;
+          }
 
           const isAudio = videoPayload.length > 4 && videoPayload[0] === 0x41 && videoPayload[1] === 0x55 && videoPayload[2] === 0x44 && videoPayload[3] === 0x3a;
           if (hasRoomViewers) {
@@ -923,7 +943,19 @@ export class SignalingServer {
             break;
           }
 
-          case 'set-audio':
+          case 'set-audio': {
+            session.audioEnabled = !!msg.enabled;
+            if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
+              room.agent = agentSession;
+              agentSession.ws.send(JSON.stringify({
+                ...msg,
+                deviceId: msg.deviceId || deviceId,
+                serial: serial || (dev ? dev.adb_serial : ''),
+              }));
+            }
+            break;
+          }
+
           case 'set-quality': {
             if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
               room.agent = agentSession;

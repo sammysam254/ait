@@ -12,6 +12,7 @@
     "@supabase/supabase-js": "^2.49.1",
     "@types/pg": "^8.23.1",
     "bcryptjs": "^2.4.3",
+    "bufferutil": "^4.2.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",

@@ -4,10 +4,14 @@
 
 # Handle Cloudflare Flexible SSL & local HTTP checks without redirect loops
 :80 {
-  reverse_proxy backend:5000
+  reverse_proxy backend:5000 {
+    flush_interval -1
+  }
 }
 
 # Direct unproxied TLS WebSocket endpoint (bypasses Cloudflare proxy for zero-lag video)
 {$STREAM_DOMAIN:api-streams.vertext.online} {
-  reverse_proxy backend:5000
+  reverse_proxy backend:5000 {
+    flush_interval -1
+  }
 }
