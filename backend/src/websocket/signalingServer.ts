@@ -418,17 +418,12 @@ export class SignalingServer {
     const buffered = viewer.ws.bufferedAmount;
     const inFlight = viewer.inFlightFrames || 0;
     if (isAudio && (buffered > 32 * 1024 || inFlight >= 4)) return;
-    if (!isAudio && !isCritical && (buffered > 256 * 1024 || inFlight >= 24)) {
-      // Mark awaitingKeyframe so we never feed broken P-frames into WebCodecs/JMuxer, and request a clean IDR
+    if (!isAudio && !isCritical && (buffered > 512 * 1024 || inFlight >= 48)) {
+      // Only drop on true severe congestion; wait for natural 1s IDR keyframe instead of firing RESET_VIDEO (which freezes MediaCodec!)
       viewer.awaitingKeyframe = true;
-      const now = Date.now();
-      if (agentSession && deviceId && agentSession.ws.readyState === WebSocket.OPEN && (!viewer.lastKfReqAt || now - viewer.lastKfReqAt > 1000)) {
-        viewer.lastKfReqAt = now;
-        try { agentSession.ws.send(JSON.stringify({ type: 'request-keyframe', deviceId })); } catch (e) {}
-      }
       return;
     }
-    if (!isAudio && isCritical && (buffered > 512 * 1024 || inFlight >= 32)) {
+    if (!isAudio && isCritical && (buffered > 1024 * 1024 || inFlight >= 64)) {
       viewer.awaitingKeyframe = true;
       return;
     }

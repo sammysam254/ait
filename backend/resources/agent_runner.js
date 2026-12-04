@@ -2015,7 +2015,8 @@ function startStream(deviceId, targetSerial) {
         `video_bit_rate=${qp.bitRate}`,
       ];
       if (!compactScrcpySerials.has(serial)) {
-        scrcpyArgs.push('video_codec_options=i-frame-interval=1');
+        // repeat-previous-frame-after=100ms flushes MediaCodec's last frame immediately after animations/fades finish (prevents half-faded freezes)
+        scrcpyArgs.push('video_codec_options=i-frame-interval=1,repeat-previous-frame-after:long=100000');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 

@@ -933,12 +933,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             webCodecsHasKeyRef.current = true;
           }
 
-          if (decoder.decodeQueueSize > 8 && !meta.hasIdr) {
+          if (decoder.decodeQueueSize > 30 && !meta.hasIdr) {
             webCodecsHasKeyRef.current = false;
-            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-              const devId = activeDeviceIdRef.current || id;
-              try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: devId })); } catch (e) { }
-            }
             return;
           }
 
@@ -1072,10 +1068,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
           if (totalChunks === 1 && chunkIdx === 0) {
             if (lastCompletedSeq !== -1 && ((lastCompletedSeq + 1) & 0xffff) !== seq) {
-              // Packet expired over UDP: request clean IDR immediately
-              if (ctrlDc.readyState === 'open') {
-                try { ctrlDc.send(JSON.stringify({ type: 'request-keyframe' })); } catch (e) { }
-              }
+              // Wait cleanly for natural 1s IDR instead of triggering RESET_VIDEO MediaCodec stall
+              webCodecsHasKeyRef.current = false;
             }
             lastCompletedSeq = seq;
             decodeH264Payload(payload);
@@ -2012,7 +2006,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
         {/* Status Indicators & Action Buttons */}
         <div className="flex items-center gap-1.5 md:gap-3 text-xs">
-          <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-gray-800/80 border border-gray-700/60 text-gray-300">
+          <div className="flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-lg bg-gray-800/80 border border-gray-700/60 text-gray-300 text-[10px] md:text-xs">
             <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
             <span>{fps} FPS</span>
             <span className="text-gray-500">|</span>
