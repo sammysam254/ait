@@ -263,7 +263,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const webCodecsCodecRef = useRef<string | null>(null);
   const webCodecsHasKeyRef = useRef<boolean>(false);
   const webCodecsConfigBufRef = useRef<Uint8Array | null>(null);
-  const webCodecsPendingFrameRef = useRef<any>(null);
+  const webCodecsFramesQueueRef = useRef<any[]>([]);
   const webCodecsRafRef = useRef<number | null>(null);
   const webCodecsTsRef = useRef<number>(0);
   const webCodecsFailedRef = useRef<boolean>(false);
@@ -657,9 +657,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       cancelAnimationFrame(webCodecsRafRef.current);
       webCodecsRafRef.current = null;
     }
-    if (webCodecsPendingFrameRef.current) {
-      try { webCodecsPendingFrameRef.current.close(); } catch (e) { }
-      webCodecsPendingFrameRef.current = null;
+    if (webCodecsFramesQueueRef.current.length > 0) {
+      for (const f of webCodecsFramesQueueRef.current) {
+        try { f.close(); } catch (e) { }
+      }
+      webCodecsFramesQueueRef.current = [];
     }
     if (webCodecsDecoderRef.current) {
       try {
@@ -700,54 +702,66 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
-  // Official ws-scrcpy VSync WebCodecs painter: standard GPU-composited 2D canvas (no desynchronized mobile stutter)
-  const renderWebCodecsFrame = (frame: any) => {
-    if (webCodecsPendingFrameRef.current) {
-      try { webCodecsPendingFrameRef.current.close(); } catch (e) { }
-    }
-    webCodecsPendingFrameRef.current = frame;
-
-    if (webCodecsRafRef.current === null) {
-      webCodecsRafRef.current = requestAnimationFrame(() => {
-        webCodecsRafRef.current = null;
-        const f = webCodecsPendingFrameRef.current;
-        webCodecsPendingFrameRef.current = null;
-        if (!f) return;
-        try {
-          const canvas = canvasRef.current;
-          if (canvas) {
-            const w = f.displayWidth || f.codedWidth;
-            const h = f.displayHeight || f.codedHeight;
-            if (w > 0 && h > 0) {
-              if (canvas.width !== w || canvas.height !== h) {
-                canvas.width = w;
-                canvas.height = h;
-                canvasCtxRef.current = null;
-              }
-              const cur = activeStreamDimsRef.current;
-              if (!cur || cur.width !== w || cur.height !== h) {
-                activeStreamDimsRef.current = { width: w, height: h };
-                setStreamDimensions({ width: w, height: h });
-              }
+  // Ported directly from NetrisTV/ws-scrcpy v0.8.1 WebCodecsPlayer + BaseCanvasBasedPlayer:
+  // Absorbs 2-4 frame TCP bursts into a tiny max-4-frame (~66ms) VSync ring and draws 1 frame per rAF for silky YouTube-like 60 FPS!
+  const drawNextWebCodecsFrame = () => {
+    webCodecsRafRef.current = null;
+    const queue = webCodecsFramesQueueRef.current;
+    const f = queue.shift();
+    if (f) {
+      try {
+        const canvas = canvasRef.current;
+        if (canvas) {
+          const w = f.displayWidth || f.codedWidth;
+          const h = f.displayHeight || f.codedHeight;
+          if (w > 0 && h > 0) {
+            if (canvas.width !== w || canvas.height !== h) {
+              canvas.width = w;
+              canvas.height = h;
+              canvasCtxRef.current = null;
             }
-            if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
-              canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
-            }
-            if (videoRef.current && videoRef.current.className !== 'hidden') {
-              videoRef.current.className = 'hidden';
-            }
-            if (!canvasCtxRef.current) {
-              canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
-            }
-            if (canvasCtxRef.current) {
-              canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
-              hasPaintedFrameRef.current = true;
+            const cur = activeStreamDimsRef.current;
+            if (!cur || cur.width !== w || cur.height !== h) {
+              activeStreamDimsRef.current = { width: w, height: h };
+              setStreamDimensions({ width: w, height: h });
             }
           }
-        } finally {
-          try { f.close(); } catch (e) { }
+          if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
+            canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
+          }
+          if (videoRef.current && videoRef.current.className !== 'hidden') {
+            videoRef.current.className = 'hidden';
+          }
+          if (!canvasCtxRef.current) {
+            canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
+          }
+          if (canvasCtxRef.current) {
+            canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
+            hasPaintedFrameRef.current = true;
+          }
         }
-      });
+      } finally {
+        try { f.close(); } catch (e) { }
+      }
+    }
+    if (queue.length > 0) {
+      webCodecsRafRef.current = requestAnimationFrame(drawNextWebCodecsFrame);
+    }
+  };
+
+  const renderWebCodecsFrame = (frame: any) => {
+    const queue = webCodecsFramesQueueRef.current;
+    // ws-scrcpy BaseCanvasBasedPlayer: cap stored decoded frames (~66ms max) so latency stays locked to live while absorbing TCP bursts smoothly
+    const maxStored = 4;
+    while (queue.length >= maxStored) {
+      const old = queue.shift();
+      if (old) {
+        try { old.close(); } catch (e) { }
+      }
+    }
+    queue.push(frame);
+    if (webCodecsRafRef.current === null) {
+      webCodecsRafRef.current = requestAnimationFrame(drawNextWebCodecsFrame);
     }
   };
 
@@ -969,12 +983,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             return;
           }
 
-          const ts = Math.max(webCodecsTsRef.current + 1, Math.round(performance.now() * 1000));
-          webCodecsTsRef.current = ts;
           const EncodedVideoChunkCtor = (window as any).EncodedVideoChunk;
           decoder.decode(new EncodedVideoChunkCtor({
             type: meta.hasIdr ? 'key' : 'delta',
-            timestamp: ts,
+            timestamp: 0,
             data: chunkData,
           }));
           return;

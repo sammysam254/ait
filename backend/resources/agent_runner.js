@@ -1910,8 +1910,8 @@ function startStream(deviceId, targetSerial) {
           } else {
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
-              // 96KB ceiling + GOP-aware drop: keeps max queue <150ms while never breaking mid-GOP P-frame chain!
-              if (ws.bufferedAmount <= 96 * 1024) {
+              // 256KB ceiling + GOP-aware drop: smooth 60fps delivery without breaking mid-GOP P-frame chains
+              if (ws.bufferedAmount <= 256 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
@@ -2068,8 +2068,8 @@ function startStream(deviceId, targetSerial) {
         `video_bit_rate=${qp.bitRate}`,
       ];
       if (!compactScrcpySerials.has(serial)) {
-        // repeat-previous-frame-after=100ms flushes MediaCodec's last frame immediately after animations/fades finish (prevents half-faded freezes)
-        scrcpyArgs.push('video_codec_options=i-frame-interval=1,repeat-previous-frame-after:long=100000');
+        // Official ws-scrcpy v0.8.1 WebCodecs cadence: i-frame-interval=5 eliminates 1-second IDR bitrate spikes; 100ms repeat flushes final fade frames
+        scrcpyArgs.push('video_codec_options=i-frame-interval=5,repeat-previous-frame-after:long=100000');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 

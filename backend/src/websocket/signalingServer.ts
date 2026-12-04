@@ -444,12 +444,12 @@ export class SignalingServer {
     const buffered = viewer.ws.bufferedAmount;
     const inFlight = viewer.inFlightFrames || 0;
     if (isAudio && (buffered > 24 * 1024 || inFlight >= 3)) return;
-    if (!isAudio && !isCritical && (buffered > 96 * 1024 || inFlight >= 10)) {
-      // Keep max queue <150ms; GOP-aware awaitingKeyframe prevents scratches and recovers on next 1s natural IDR
+    if (!isAudio && !isCritical && (buffered > 256 * 1024 || inFlight >= 20)) {
+      // Only drop on true congestion; GOP-aware awaitingKeyframe prevents scratches cleanly
       viewer.awaitingKeyframe = true;
       return;
     }
-    if (!isAudio && isCritical && (buffered > 384 * 1024 || inFlight >= 20)) {
+    if (!isAudio && isCritical && (buffered > 512 * 1024 || inFlight >= 28)) {
       viewer.awaitingKeyframe = true;
       return;
     }
