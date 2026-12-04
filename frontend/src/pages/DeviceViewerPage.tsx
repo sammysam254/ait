@@ -235,7 +235,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
   const [showKeyboardInput, setShowKeyboardInput] = useState(false);
   const [textInput, setTextInput] = useState('');
-  const [showSideControls, setShowSideControls] = useState(false);
+  const [showSideControls, setShowSideControls] = useState(true);
 
   // Direction B: Remote Mic, Photo Injector & Live Face Feed
   const [isMicTransmitting, setIsMicTransmitting] = useState(false);
@@ -1990,7 +1990,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 {status}
               </span>
             </h2>
-            <div className="text-[10px] md:text-xs text-gray-400 flex items-center gap-1.5 flex-wrap">
+            <div className="hidden md:flex text-xs text-gray-400 items-center gap-1.5 flex-wrap">
               <span>{device?.manufacturer} {device?.model} • Android {device?.android_version}</span>
               {device?.adb_serial && (
                 <>
@@ -2104,8 +2104,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         </form>
       )}
 
-      {/* Screen Viewer Centerpiece: Dynamic aspect ratio filling mobile/desktop viewports */}
-      <div className="flex-1 flex items-center justify-center p-1 md:p-3 relative min-h-0 w-full overflow-hidden">
+      {/* Screen Viewer Centerpiece: Full-bleed edge-to-edge on mobile (ws-scrcpy layout), centered on desktop */}
+      <div className="flex-1 flex items-center justify-center p-0 md:p-3 relative min-h-0 w-full overflow-hidden">
         <div ref={viewportWrapperRef} className="flex-1 h-full min-w-0 min-h-0 flex items-center justify-center">
         {/* Device Container: Computed exact fitted box so it always fills viewport cleanly (never PiP-sized) */}
         <div
@@ -2125,7 +2125,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             }
             return { aspectRatio: `${targetW} / ${targetH}`, height: '100%', maxHeight: '100%', maxWidth: '100%', touchAction: 'none' as const };
           })()}
-          className="relative rounded-lg md:rounded-3xl bg-black border border-gray-800/80 md:border-4 md:border-gray-800 shadow-2xl overflow-hidden flex items-center justify-center"
+          className="relative rounded-none md:rounded-3xl bg-black border-0 md:border-4 md:border-gray-800 shadow-2xl overflow-hidden flex items-center justify-center"
         >
           {/* Hardware Accelerated ws-scrcpy Video Player */}
           <video
@@ -2255,19 +2255,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         </div>
         </div>
 
-        {/* Mobile Side Controls Toggle Pill: lets user hide/unhide with 1 tap */}
+        {/* Mobile Side Controls Toggle Pill: 1-tap collapse/expand */}
         <button
           onClick={() => setShowSideControls((prev) => !prev)}
-          className="md:hidden absolute right-0 top-1/2 -translate-y-1/2 z-40 p-2 rounded-l-2xl bg-gray-900/95 border-l border-y border-gray-700/80 text-gray-300 hover:text-white shadow-2xl transition-all active:scale-95 flex items-center justify-center backdrop-blur-md"
+          className="md:hidden absolute right-0 top-2 z-40 p-1.5 rounded-l-xl bg-gray-900/95 border-l border-y border-gray-700/80 text-gray-300 hover:text-white shadow-xl transition-all active:scale-95 flex items-center justify-center"
           title={showSideControls ? 'Hide Side Controls' : 'Show Side Controls'}
         >
-          {showSideControls ? <ChevronRight className="h-4 w-4 text-cyan-400" /> : <ChevronLeft className="h-4 w-4 text-gray-300" />}
+          {showSideControls ? <ChevronRight className="h-3.5 w-3.5 text-cyan-400" /> : <ChevronLeft className="h-3.5 w-3.5 text-gray-300" />}
         </button>
 
-        {/* Side Controls Toolbar: Always docked on desktop, toggleable slide-in on mobile */}
+        {/* Slim ws-scrcpy Hardware Toolbar: Docked right-edge strip on both mobile & desktop */}
         <div
           className={`${showSideControls ? 'flex' : 'hidden md:flex'
-            } absolute right-1 sm:right-3 md:relative md:right-0 md:ml-4 z-30 flex flex-col items-center gap-1.5 md:gap-2 p-1.5 md:p-2 bg-gray-900/95 backdrop-blur-md rounded-2xl border border-gray-800/80 shadow-2xl animate-in fade-in slide-in-from-right duration-150`}
+            } shrink-0 md:ml-4 z-30 flex flex-col items-center justify-center gap-1 md:gap-2 p-1 md:p-2 bg-black/95 md:bg-gray-900/95 md:backdrop-blur-md md:rounded-2xl border-l md:border border-gray-800/80 shadow-2xl h-full md:h-auto overflow-y-auto`}
         >
           {/* Power: Wake / Sleep Screen */}
           <button
