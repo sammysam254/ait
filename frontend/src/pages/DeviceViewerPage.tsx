@@ -867,14 +867,18 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const lastFrameTimeRef = { current: performance.now() };
     let pingSentAt = 0;
     let hasReceivedVideo = false;
+    let firstVideoReceivedAt = 0;
     let frameCount = 0;
     let lastTime = performance.now();
 
     const decodeH264Payload = (bytes: Uint8Array) => {
-      lastFrameTimeRef.current = performance.now();
-      hasReceivedVideo = true;
-      frameCount++;
       const now = performance.now();
+      lastFrameTimeRef.current = now;
+      if (!hasReceivedVideo) {
+        hasReceivedVideo = true;
+        firstVideoReceivedAt = now;
+      }
+      frameCount++;
       if (now - lastTime >= 1000) {
         const curFps = Math.round((frameCount * 1000) / (now - lastTime));
         if (fpsTextRef.current) fpsTextRef.current.textContent = `${curFps} FPS`;
@@ -990,10 +994,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             return;
           }
 
+          const ts = Math.max(webCodecsTsRef.current + 1, Math.round(performance.now() * 1000));
+          webCodecsTsRef.current = ts;
           const EncodedVideoChunkCtor = (window as any).EncodedVideoChunk;
           decoder.decode(new EncodedVideoChunkCtor({
             type: meta.hasIdr ? 'key' : 'delta',
-            timestamp: 0,
+            timestamp: ts,
             data: chunkData,
           }));
           return;
@@ -1241,6 +1247,21 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       streamPoller = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           const now = performance.now();
+          // Automatic black-screen recovery: if frames are arriving (e.g. 60 FPS) but WebCodecs has not painted a single frame,
+          // escalate at 2.5s to software WebCodecs, and at 5.0s to JMuxer MSE so NO device can ever stay black!
+          if (hasReceivedVideo && !hasPaintedFrameRef.current && firstVideoReceivedAt > 0 && webCodecsSupportedRef.current) {
+            const blackDuration = now - firstVideoReceivedAt;
+            if (blackDuration >= 2500 && !webCodecsSwFallbackRef.current && !webCodecsFailedRef.current) {
+              console.warn('[WebCodecs] Receiving video frames with black canvas for 2.5s — switching to software WebCodecs');
+              webCodecsSwFallbackRef.current = true;
+              destroyWebCodecs(true);
+            } else if (blackDuration >= 5000 && !webCodecsFailedRef.current) {
+              console.warn('[WebCodecs] Still black after 5.0s — falling back to JMuxer MSE');
+              destroyWebCodecs();
+              webCodecsFailedRef.current = true;
+              initJMuxerFallback();
+            }
+          }
           if (!hasPaintedFrameRef.current || !hasReceivedVideo || now - lastFrameTimeRef.current > 8000) {
             if (videoRef.current && videoRef.current.paused) {
               videoRef.current.play().catch(() => { });
@@ -1511,6 +1532,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const refreshStream = () => {
     lastVideoFeedTsRef.current = 0;
+    hasPaintedFrameRef.current = false;
+    webCodecsSwFallbackRef.current = false;
     destroyWebCodecs();
     webCodecsFailedRef.current = false;
     if (jmuxerRef.current) {
@@ -1755,26 +1778,126 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const pendingMoveRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const moveRafRef = useRef<number | null>(null);
+  const lastMoveSentAtRef = useRef<number>(0);
+  const activeTouchIdRef = useRef<number | null>(null);
+  const lastNativeTouchAtRef = useRef<number>(0);
+  const canControlRef = useRef<boolean>(canControl);
+  canControlRef.current = canControl;
+  const getDeviceCoordsRef = useRef(getDeviceCoords);
+  getDeviceCoordsRef.current = getDeviceCoords;
+  const sendBinaryTouchRef = useRef(sendBinaryTouch);
+  sendBinaryTouchRef.current = sendBinaryTouch;
 
-  // Attach native non-passive touch listeners on mobile so iOS Safari / Android Chrome NEVER steal swipes or scroll
+  // Direct Native TouchEvent Pipeline (ws-scrcpy style): bypasses React synthetic events & rAF wait completely
+  // so mobile finger taps, scrolls, and fast swipes have 0ms dispatch latency — identical to or faster than desktop mouse!
   useEffect(() => {
     const el = overlayRef.current;
     if (!el) return;
-    const preventNativeTouch = (e: TouchEvent) => {
-      if (e.cancelable) e.preventDefault();
+
+    const findTrackedTouch = (list: TouchList): Touch | null => {
+      const idToFind = activeTouchIdRef.current;
+      if (idToFind === null) return list.length > 0 ? list[0] : null;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].identifier === idToFind) return list[i];
+      }
+      return null;
     };
-    el.addEventListener('touchstart', preventNativeTouch, { passive: false });
-    el.addEventListener('touchmove', preventNativeTouch, { passive: false });
-    el.addEventListener('touchend', preventNativeTouch, { passive: false });
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+      lastNativeTouchAtRef.current = performance.now();
+      if (!canControlRef.current) return;
+      if (activeTouchIdRef.current !== null) return;
+      const touch = e.changedTouches[0] || e.touches[0];
+      if (!touch) return;
+
+      cachedRectRef.current = el.getBoundingClientRect();
+      const coords = getDeviceCoordsRef.current(touch.clientX, touch.clientY);
+      if (!coords) return;
+
+      activeTouchIdRef.current = touch.identifier;
+      pointerDownPosRef.current = {
+        x: coords.x,
+        y: coords.y,
+        clientX: touch.clientX,
+        clientY: touch.clientY,
+        time: performance.now(),
+      };
+      lastKnownPosRef.current = { x: coords.x, y: coords.y };
+      isPointerDraggingRef.current = false;
+      pendingMoveRef.current = null;
+      lastMoveSentAtRef.current = 0;
+
+      // Immediate 0ms AMOTION_EVENT_ACTION_DOWN
+      sendBinaryTouchRef.current(0, coords.x, coords.y, coords.width, coords.height);
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+      lastNativeTouchAtRef.current = performance.now();
+      if (!canControlRef.current || activeTouchIdRef.current === null || !pointerDownPosRef.current) return;
+
+      const touch = findTrackedTouch(e.changedTouches) || findTrackedTouch(e.touches);
+      if (!touch) return;
+
+      const coords = getDeviceCoordsRef.current(touch.clientX, touch.clientY);
+      if (!coords) return;
+      lastKnownPosRef.current = { x: coords.x, y: coords.y };
+
+      const now = performance.now();
+      // 0ms immediate send on first move, then immediate up to 125Hz (8ms cap) with ZERO requestAnimationFrame wait!
+      if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
+        isPointerDraggingRef.current = true;
+        lastMoveSentAtRef.current = now;
+        pendingMoveRef.current = null;
+        sendBinaryTouchRef.current(2, coords.x, coords.y, coords.width, coords.height);
+      } else {
+        pendingMoveRef.current = coords;
+      }
+    };
+
+    const finishNativeTouch = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+      lastNativeTouchAtRef.current = performance.now();
+      if (activeTouchIdRef.current === null) return;
+
+      const touch = findTrackedTouch(e.changedTouches);
+      if (!touch && e.touches.length > 0 && findTrackedTouch(e.touches)) return;
+
+      if (canControlRef.current && pointerDownPosRef.current) {
+        const coords = touch ? getDeviceCoordsRef.current(touch.clientX, touch.clientY) : null;
+        const endPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        if (pendingMoveRef.current) {
+          sendBinaryTouchRef.current(2, pendingMoveRef.current.x, pendingMoveRef.current.y, pendingMoveRef.current.width, pendingMoveRef.current.height);
+          pendingMoveRef.current = null;
+        }
+        // Immediate 0ms AMOTION_EVENT_ACTION_UP at exact final release coordinates
+        sendBinaryTouchRef.current(1, endPos.x, endPos.y, coords?.width, coords?.height);
+      }
+
+      activeTouchIdRef.current = null;
+      pointerDownPosRef.current = null;
+      lastKnownPosRef.current = null;
+      isPointerDraggingRef.current = false;
+      pendingMoveRef.current = null;
+      cachedRectRef.current = null;
+    };
+
+    el.addEventListener('touchstart', onTouchStart, { passive: false });
+    el.addEventListener('touchmove', onTouchMove, { passive: false });
+    el.addEventListener('touchend', finishNativeTouch, { passive: false });
+    el.addEventListener('touchcancel', finishNativeTouch, { passive: false });
     return () => {
-      el.removeEventListener('touchstart', preventNativeTouch);
-      el.removeEventListener('touchmove', preventNativeTouch);
-      el.removeEventListener('touchend', preventNativeTouch);
+      el.removeEventListener('touchstart', onTouchStart);
+      el.removeEventListener('touchmove', onTouchMove);
+      el.removeEventListener('touchend', finishNativeTouch);
+      el.removeEventListener('touchcancel', finishNativeTouch);
     };
   }, []);
 
-  // Official ws-scrcpy 1:1 Pointer Handler: 0ms DOWN/UP, VSync rAF MOVE (zero setTimeout, zero tap-slop freeze)
+  // Desktop Mouse / Pen 1:1 Pointer Handler (touch is handled natively above at 0ms with zero double-firing)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch' || performance.now() - lastNativeTouchAtRef.current < 400) return;
     if (!e.isPrimary) return;
     if (e.button !== undefined && e.button !== 0) return;
     if (e.cancelable) e.preventDefault();
@@ -1782,9 +1905,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     if (overlayRef.current) {
       cachedRectRef.current = overlayRef.current.getBoundingClientRect();
-      if (e.pointerType !== 'touch') {
-        overlayRef.current.focus();
-      }
+      overlayRef.current.focus();
     }
 
     const coords = getDeviceCoords(e.clientX, e.clientY);
@@ -1805,6 +1926,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
     isPointerDraggingRef.current = false;
     pendingMoveRef.current = null;
+    lastMoveSentAtRef.current = 0;
     if (moveRafRef.current !== null) {
       cancelAnimationFrame(moveRafRef.current);
       moveRafRef.current = null;
@@ -1815,6 +1937,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (!pointerDownPosRef.current || !canControl) return;
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (e.cancelable) e.preventDefault();
@@ -1823,27 +1946,20 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!coords) return;
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
-    // Official ws-scrcpy 1:1 tracking: send first MOVE immediately (0ms, pixel-1), sync subsequent moves to VSync rAF
-    if (!isPointerDraggingRef.current) {
+    const now = performance.now();
+    // Immediate 0ms first move + immediate <=125Hz updates (zero rAF frame wait)
+    if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
       isPointerDraggingRef.current = true;
+      lastMoveSentAtRef.current = now;
+      pendingMoveRef.current = null;
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
-      return;
-    }
-
-    pendingMoveRef.current = coords;
-    if (moveRafRef.current === null) {
-      moveRafRef.current = requestAnimationFrame(() => {
-        moveRafRef.current = null;
-        const mv = pendingMoveRef.current;
-        if (mv && pointerDownPosRef.current) {
-          pendingMoveRef.current = null;
-          sendBinaryTouch(2, mv.x, mv.y, mv.width, mv.height);
-        }
-      });
+    } else {
+      pendingMoveRef.current = coords;
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (!pointerDownPosRef.current || !canControl) return;
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (e.cancelable) e.preventDefault();
@@ -1876,6 +1992,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   };
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'touch') return;
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (moveRafRef.current !== null) {
       cancelAnimationFrame(moveRafRef.current);
@@ -1894,9 +2011,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     cachedRectRef.current = null;
   };
 
-  // Global release handler: ensures touch_up releases at LAST dragged position (never snapping back to start)
+  // Global release handler: ensures desktop mouse touch_up releases at LAST dragged position (never snapping back to start)
   useEffect(() => {
     const onGlobalPointerUp = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || activeTouchIdRef.current !== null) return;
       if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
       if (moveRafRef.current !== null) {
         cancelAnimationFrame(moveRafRef.current);

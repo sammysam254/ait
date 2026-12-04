@@ -2078,8 +2078,8 @@ function startStream(deviceId, targetSerial) {
         `video_bit_rate=${qp.bitRate}`,
       ];
       if (!compactScrcpySerials.has(serial)) {
-        // Official ws-scrcpy v0.8.1 WebCodecs cadence: i-frame-interval=5 eliminates 1-second IDR bitrate spikes; 100ms repeat flushes final fade frames
-        scrcpyArgs.push('video_codec_options=i-frame-interval=5,repeat-previous-frame-after:long=100000');
+        // Balanced low-latency cadence: i-frame-interval=2 prevents 1s bitrate spikes while guaranteeing fast <=2s keyframe recovery; 100ms repeat flushes fade frames
+        scrcpyArgs.push('video_codec_options=i-frame-interval=2,repeat-previous-frame-after:long=100000');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 
