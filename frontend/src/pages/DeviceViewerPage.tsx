@@ -1779,6 +1779,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const pendingMoveRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const moveRafRef = useRef<number | null>(null);
   const lastMoveSentAtRef = useRef<number>(0);
+  const lastSentPosRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const pendingUpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingUpPayloadRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const activeTouchIdRef = useRef<number | null>(null);
   const lastNativeTouchAtRef = useRef<number>(0);
   const canControlRef = useRef<boolean>(canControl);
@@ -1787,6 +1790,49 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   getDeviceCoordsRef.current = getDeviceCoords;
   const sendBinaryTouchRef = useRef(sendBinaryTouch);
   sendBinaryTouchRef.current = sendBinaryTouch;
+
+  // Flush any scheduled smooth-release UP immediately if a new finger/mouse DOWN starts
+  const flushPendingRelease = () => {
+    if (pendingUpTimerRef.current !== null) {
+      clearTimeout(pendingUpTimerRef.current);
+      pendingUpTimerRef.current = null;
+    }
+    if (pendingUpPayloadRef.current) {
+      const up = pendingUpPayloadRef.current;
+      pendingUpPayloadRef.current = null;
+      sendBinaryTouchRef.current(1, up.x, up.y, up.width, up.height);
+    }
+  };
+
+  // Release finger/mouse cleanly at exact settled position (no finger-lift backwards jitter, no 0ms MOVE+UP TCP burst bounce-back)
+  const releaseGestureSmoothly = (wasDragging: boolean, fallbackPos: { x: number; y: number; width?: number; height?: number }) => {
+    const settled = (wasDragging && lastSentPosRef.current) ? lastSentPosRef.current : fallbackPos;
+    const upPos = {
+      x: settled.x,
+      y: settled.y,
+      width: settled.width || lastSentPosRef.current?.width || streamDimensions?.width || device?.screen_width || 720,
+      height: settled.height || lastSentPosRef.current?.height || streamDimensions?.height || device?.screen_height || 1600,
+    };
+    const sinceLastMove = performance.now() - lastMoveSentAtRef.current;
+    // Pure tap or already paused >=18ms -> immediate 0ms UP; mid-swipe release -> 1-frame (~16ms) clean separation so Android VelocityTracker glides smoothly instead of bouncing back!
+    if (!wasDragging || sinceLastMove >= 18) {
+      sendBinaryTouchRef.current(1, upPos.x, upPos.y, upPos.width, upPos.height);
+    } else {
+      const waitMs = Math.max(10, Math.round(18 - sinceLastMove));
+      pendingUpPayloadRef.current = upPos;
+      pendingUpTimerRef.current = setTimeout(() => {
+        pendingUpTimerRef.current = null;
+        const up = pendingUpPayloadRef.current;
+        pendingUpPayloadRef.current = null;
+        if (up) {
+          sendBinaryTouchRef.current(1, up.x, up.y, up.width, up.height);
+        }
+      }, waitMs);
+    }
+  };
+
+  const releaseGestureSmoothlyRef = useRef(releaseGestureSmoothly);
+  releaseGestureSmoothlyRef.current = releaseGestureSmoothly;
 
   // Direct Native TouchEvent Pipeline (ws-scrcpy style): bypasses React synthetic events & rAF wait completely
   // so mobile finger taps, scrolls, and fast swipes have 0ms dispatch latency — identical to or faster than desktop mouse!
@@ -1811,6 +1857,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       const touch = e.changedTouches[0] || e.touches[0];
       if (!touch) return;
 
+      flushPendingRelease();
       cachedRectRef.current = el.getBoundingClientRect();
       const coords = getDeviceCoordsRef.current(touch.clientX, touch.clientY);
       if (!coords) return;
@@ -1824,6 +1871,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         time: performance.now(),
       };
       lastKnownPosRef.current = { x: coords.x, y: coords.y };
+      lastSentPosRef.current = coords;
       isPointerDraggingRef.current = false;
       pendingMoveRef.current = null;
       lastMoveSentAtRef.current = 0;
@@ -1845,14 +1893,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
       const now = performance.now();
-      // 0ms immediate send on first move, then immediate up to 125Hz (8ms cap) with ZERO requestAnimationFrame wait!
-      if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
+      // 0ms immediate send on first move, then smooth 60Hz (16ms) native Android cadence — prevents WAN TCP bursts while staying silky smooth
+      if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 16) {
         isPointerDraggingRef.current = true;
         lastMoveSentAtRef.current = now;
-        pendingMoveRef.current = null;
+        lastSentPosRef.current = coords;
         sendBinaryTouchRef.current(2, coords.x, coords.y, coords.width, coords.height);
-      } else {
-        pendingMoveRef.current = coords;
       }
     };
 
@@ -1865,19 +1911,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (!touch && e.touches.length > 0 && findTrackedTouch(e.touches)) return;
 
       if (canControlRef.current && pointerDownPosRef.current) {
-        const coords = touch ? getDeviceCoordsRef.current(touch.clientX, touch.clientY) : null;
-        const endPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-        if (pendingMoveRef.current) {
-          sendBinaryTouchRef.current(2, pendingMoveRef.current.x, pendingMoveRef.current.y, pendingMoveRef.current.width, pendingMoveRef.current.height);
-          pendingMoveRef.current = null;
-        }
-        // Immediate 0ms AMOTION_EVENT_ACTION_UP at exact final release coordinates
-        sendBinaryTouchRef.current(1, endPos.x, endPos.y, coords?.width, coords?.height);
+        const wasDragging = isPointerDraggingRef.current;
+        const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        releaseGestureSmoothlyRef.current(wasDragging, fallbackPos);
       }
 
       activeTouchIdRef.current = null;
       pointerDownPosRef.current = null;
       lastKnownPosRef.current = null;
+      lastSentPosRef.current = null;
       isPointerDraggingRef.current = false;
       pendingMoveRef.current = null;
       cachedRectRef.current = null;
@@ -1903,6 +1945,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (e.cancelable) e.preventDefault();
     if (!canControl) return;
 
+    flushPendingRelease();
     if (overlayRef.current) {
       cachedRectRef.current = overlayRef.current.getBoundingClientRect();
       overlayRef.current.focus();
@@ -1924,6 +1967,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       time: performance.now(),
     };
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
+    lastSentPosRef.current = coords;
     isPointerDraggingRef.current = false;
     pendingMoveRef.current = null;
     lastMoveSentAtRef.current = 0;
@@ -1947,14 +1991,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
     const now = performance.now();
-    // Immediate 0ms first move + immediate <=125Hz updates (zero rAF frame wait)
-    if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
+    // 0ms immediate first move + smooth 60Hz (16ms) native Android cadence (prevents WAN TCP burst bounce-back on release)
+    if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 16) {
       isPointerDraggingRef.current = true;
       lastMoveSentAtRef.current = now;
-      pendingMoveRef.current = null;
+      lastSentPosRef.current = coords;
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
-    } else {
-      pendingMoveRef.current = coords;
     }
   };
 
@@ -1973,21 +2015,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch (err) { }
 
-    const coords = getDeviceCoords(e.clientX, e.clientY);
-    const endPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-
-    if (pendingMoveRef.current) {
-      sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y, pendingMoveRef.current.width, pendingMoveRef.current.height);
-      pendingMoveRef.current = null;
-    }
-
-    // Immediate 0ms AMOTION_EVENT_ACTION_UP at exact final position
-    sendBinaryTouch(1, endPos.x, endPos.y);
+    const wasDragging = isPointerDraggingRef.current;
+    const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+    releaseGestureSmoothly(wasDragging, fallbackPos);
 
     activePointerIdRef.current = null;
     pointerDownPosRef.current = null;
     lastKnownPosRef.current = null;
+    lastSentPosRef.current = null;
     isPointerDraggingRef.current = false;
+    pendingMoveRef.current = null;
     cachedRectRef.current = null;
   };
 
@@ -1999,19 +2036,20 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       moveRafRef.current = null;
     }
     if (pointerDownPosRef.current && canControl) {
-      const coords = getDeviceCoords(e.clientX, e.clientY);
-      const currentPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-      sendBinaryTouch(1, currentPos.x, currentPos.y);
+      const wasDragging = isPointerDraggingRef.current;
+      const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+      releaseGestureSmoothly(wasDragging, fallbackPos);
     }
     activePointerIdRef.current = null;
     pendingMoveRef.current = null;
     pointerDownPosRef.current = null;
     lastKnownPosRef.current = null;
+    lastSentPosRef.current = null;
     isPointerDraggingRef.current = false;
     cachedRectRef.current = null;
   };
 
-  // Global release handler: ensures desktop mouse touch_up releases at LAST dragged position (never snapping back to start)
+  // Global release handler: ensures desktop mouse touch_up releases cleanly at settled position (never snapping back)
   useEffect(() => {
     const onGlobalPointerUp = (e: PointerEvent) => {
       if (e.pointerType === 'touch' || activeTouchIdRef.current !== null) return;
@@ -2021,14 +2059,13 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         moveRafRef.current = null;
       }
       if (pointerDownPosRef.current && canControl) {
-        const endPos = pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-        if (pendingMoveRef.current) {
-          sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y, pendingMoveRef.current.width, pendingMoveRef.current.height);
-        }
-        sendBinaryTouch(1, endPos.x, endPos.y);
+        const wasDragging = isPointerDraggingRef.current;
+        const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        releaseGestureSmoothlyRef.current(wasDragging, fallbackPos);
         activePointerIdRef.current = null;
         pointerDownPosRef.current = null;
         lastKnownPosRef.current = null;
+        lastSentPosRef.current = null;
         isPointerDraggingRef.current = false;
         cachedRectRef.current = null;
         pendingMoveRef.current = null;

@@ -697,7 +697,21 @@ function flushTouchPacer(serial) {
   }
 }
 
-// Zero-delay binary touch fast-path: bypasses JSON parsing and Windows 15.6ms timer jitter completely
+const pendingBinaryReleaseTimers = new Map(); // serial -> { timer, x, y, w, h }
+
+function flushPendingBinaryRelease(serial, sock) {
+  const pending = pendingBinaryReleaseTimers.get(serial);
+  if (pending) {
+    clearTimeout(pending.timer);
+    pendingBinaryReleaseTimers.delete(serial);
+    if (sock && !sock.destroyed) {
+      lastTouchState.set(serial, { isDown: false, x: pending.x, y: pending.y, width: pending.w, height: pending.h, time: Date.now(), moved: false });
+      sendScrcpyTouch(sock, 1, pending.x, pending.y, pending.w, pending.h, serial);
+    }
+  }
+}
+
+// Zero-delay binary touch fast-path with WAN TCP release de-bursting (eliminates Android VelocityTracker bounce-back on finger/mouse release)
 function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH) {
   const sock = controlSockets.get(serial);
   if (!sock || sock.destroyed) return;
@@ -711,20 +725,40 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
   const now = Date.now();
 
   if (actionByte === 0) {
+    flushPendingBinaryRelease(serial, sock);
     const prev = lastTouchState.get(serial);
     if (prev && prev.isDown && now - prev.time > 1500) {
       sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height, serial);
     }
-    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: false });
     sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
   } else if (actionByte === 2) {
-    // Pure ws-scrcpy 1:1 MOVE injection (0ms, no move dropping, smooth stealth capacitive pressure preserved)
-    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+    // Immediate 1:1 MOVE injection while holding (silky smooth live tracking)
+    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: true });
     sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
   } else if (actionByte === 1) {
-    // Pure ws-scrcpy 1:1 UP injection at exact final release coordinates
-    lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
-    sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
+    const prev = lastTouchState.get(serial);
+    const upX = (prev && prev.moved) ? prev.x : x;
+    const upY = (prev && prev.moved) ? prev.y : y;
+    const dt = prev ? (now - prev.time) : 999;
+
+    // If MOVE and UP arrived in the same WAN TCP burst (<16ms apart), separate UP by 1 frame (16ms) at exact settled position
+    // so Android's VelocityTracker glides naturally instead of computing an infinite velocity spike & bouncing back!
+    if (prev && prev.moved && dt < 16) {
+      const waitMs = Math.max(8, 16 - dt);
+      const timer = setTimeout(() => {
+        pendingBinaryReleaseTimers.delete(serial);
+        const s = controlSockets.get(serial);
+        if (s && !s.destroyed) {
+          lastTouchState.set(serial, { isDown: false, x: upX, y: upY, width: targetW, height: targetH, time: Date.now(), moved: false });
+          sendScrcpyTouch(s, 1, upX, upY, targetW, targetH, serial);
+        }
+      }, waitMs);
+      pendingBinaryReleaseTimers.set(serial, { timer, x: upX, y: upY, w: targetW, h: targetH });
+    } else {
+      lastTouchState.set(serial, { isDown: false, x: upX, y: upY, width: targetW, height: targetH, time: now, moved: false });
+      sendScrcpyTouch(sock, 1, upX, upY, targetW, targetH, serial);
+    }
   }
 }
 
