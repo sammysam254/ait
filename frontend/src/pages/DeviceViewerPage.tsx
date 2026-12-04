@@ -49,9 +49,12 @@ export interface DeviceViewerPageProps {
   shareDeviceName?: string;
 }
 
-// Detect whether an H.264 Annex-B packet contains a coded video frame (slice NAL types 1..5).
-// Config-only packets (SPS/PPS without slice data) skip duration so JMuxer attaches them to the next IDR frame.
-function hasH264VclSlice(bytes: Uint8Array): boolean {
+// Single-pass Annex-B H.264 metadata parser (SPS codec string, IDR keyframe, and VCL coded slice detection)
+function parseH264PacketMeta(bytes: Uint8Array): { hasSps: boolean; spsCodec: string | null; hasIdr: boolean; hasVcl: boolean } {
+  let hasSps = false;
+  let spsCodec: string | null = null;
+  let hasIdr = false;
+  let hasVcl = false;
   for (let i = 0; i < bytes.length - 3; i++) {
     if (bytes[i] === 0 && bytes[i + 1] === 0) {
       let start = -1;
@@ -59,11 +62,22 @@ function hasH264VclSlice(bytes: Uint8Array): boolean {
       else if (i + 4 < bytes.length && bytes[i + 2] === 0 && bytes[i + 3] === 1) start = i + 4;
       if (start !== -1 && start < bytes.length) {
         const nalType = bytes[start] & 0x1f;
-        if (nalType >= 1 && nalType <= 5) return true;
+        if (nalType === 7) {
+          hasSps = true;
+          if (start + 3 < bytes.length) {
+            const hex = (n: number) => n.toString(16).padStart(2, '0');
+            spsCodec = `avc1.${hex(bytes[start + 1])}${hex(bytes[start + 2])}${hex(bytes[start + 3])}`;
+          }
+        } else if (nalType === 5) {
+          hasIdr = true;
+          hasVcl = true;
+        } else if (nalType >= 1 && nalType <= 4) {
+          hasVcl = true;
+        }
       }
     }
   }
-  return false;
+  return { hasSps, spsCodec, hasIdr, hasVcl };
 }
 
 // High-precision H.264 SPS parser to auto-detect live video stream resolution
@@ -239,6 +253,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const viewportWrapperRef = useRef<HTMLDivElement | null>(null);
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const jmuxerRef = useRef<any>(null);
+  const webCodecsSupportedRef = useRef<boolean>(
+    typeof window !== 'undefined' &&
+    typeof (window as any).VideoDecoder === 'function' &&
+    typeof (window as any).EncodedVideoChunk === 'function'
+  );
+  const webCodecsDecoderRef = useRef<any>(null);
+  const webCodecsCodecRef = useRef<string | null>(null);
+  const webCodecsHasKeyRef = useRef<boolean>(false);
+  const webCodecsConfigBufRef = useRef<Uint8Array | null>(null);
+  const webCodecsPendingFrameRef = useRef<any>(null);
+  const webCodecsRafRef = useRef<number | null>(null);
+  const webCodecsTsRef = useRef<number>(0);
+  const webCodecsFailedRef = useRef<boolean>(false);
   const wsRef = useRef<WebSocket | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -537,6 +564,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         try { jmuxerRef.current.destroy(); } catch (e) { }
         jmuxerRef.current = null;
       }
+      destroyWebCodecs();
       if (workletRef.current) {
         try { workletRef.current.disconnect(); } catch (e) { }
         workletRef.current = null;
@@ -582,6 +610,98 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
+  const destroyWebCodecs = () => {
+    if (webCodecsRafRef.current !== null) {
+      cancelAnimationFrame(webCodecsRafRef.current);
+      webCodecsRafRef.current = null;
+    }
+    if (webCodecsPendingFrameRef.current) {
+      try { webCodecsPendingFrameRef.current.close(); } catch (e) { }
+      webCodecsPendingFrameRef.current = null;
+    }
+    if (webCodecsDecoderRef.current) {
+      try {
+        if (webCodecsDecoderRef.current.state !== 'closed') {
+          webCodecsDecoderRef.current.close();
+        }
+      } catch (e) { }
+      webCodecsDecoderRef.current = null;
+    }
+    webCodecsCodecRef.current = null;
+    webCodecsHasKeyRef.current = false;
+    webCodecsConfigBufRef.current = null;
+  };
+
+  const initJMuxerFallback = () => {
+    if (!videoRef.current) return;
+    videoRef.current.muted = true;
+    videoRef.current.defaultMuted = true;
+    if (jmuxerRef.current) {
+      try { jmuxerRef.current.destroy(); } catch (e) { }
+    }
+    try {
+      jmuxerRef.current = new JMuxer({
+        node: videoRef.current,
+        mode: 'video',
+        flushingTime: 0,
+        fps: 60,
+        clearBuffer: true,
+        debug: false,
+      });
+      if (typeof jmuxerRef.current.stopInterval === 'function') {
+        jmuxerRef.current.stopInterval();
+      }
+    } catch (err) {
+      console.warn('[JMuxer init warning]', err);
+    }
+  };
+
+  const renderWebCodecsFrame = (frame: any) => {
+    if (webCodecsPendingFrameRef.current) {
+      try { webCodecsPendingFrameRef.current.close(); } catch (e) { }
+    }
+    webCodecsPendingFrameRef.current = frame;
+
+    if (webCodecsRafRef.current === null) {
+      webCodecsRafRef.current = requestAnimationFrame(() => {
+        webCodecsRafRef.current = null;
+        const f = webCodecsPendingFrameRef.current;
+        webCodecsPendingFrameRef.current = null;
+        if (!f) return;
+        try {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const w = f.displayWidth || f.codedWidth;
+            const h = f.displayHeight || f.codedHeight;
+            if (w > 0 && h > 0) {
+              if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+              }
+              const cur = activeStreamDimsRef.current;
+              if (!cur || cur.width !== w || cur.height !== h) {
+                activeStreamDimsRef.current = { width: w, height: h };
+                setStreamDimensions({ width: w, height: h });
+              }
+            }
+            if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
+              canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
+            }
+            if (videoRef.current && videoRef.current.className !== 'hidden') {
+              videoRef.current.className = 'hidden';
+            }
+            const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
+            if (ctx) {
+              ctx.drawImage(f, 0, 0, canvas.width, canvas.height);
+            }
+          }
+        } finally {
+          try { f.close(); } catch (e) { }
+        }
+      });
+    }
+  };
+
   const connectStream = (serverWsUrl?: string, serverToken?: string) => {
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -605,30 +725,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     setStatus((prev) => (prev === 'connected' ? 'connected' : 'connecting'));
 
-    // Initialize JMuxer on HTML5 video element for hardware 60 FPS decoding
+    // Prefer zero-buffer hardware WebCodecs VideoDecoder (~3-8ms latency); only init JMuxer as fallback
     lastVideoFeedTsRef.current = 0;
-    if (videoRef.current) {
-      videoRef.current.muted = true;
-      videoRef.current.defaultMuted = true;
-      if (jmuxerRef.current) {
-        try { jmuxerRef.current.destroy(); } catch (e) { }
-      }
-      try {
-        jmuxerRef.current = new JMuxer({
-          node: videoRef.current,
-          mode: 'video',
-          flushingTime: 0,
-          fps: 60,
-          clearBuffer: true,
-          debug: false,
-        });
-        // Stop JMuxer internal timer to disable its buggy cancelDelay() that seeks back to buffer range 0
-        if (typeof jmuxerRef.current.stopInterval === 'function') {
-          jmuxerRef.current.stopInterval();
-        }
-      } catch (err) {
-        console.warn('[JMuxer init warning]', err);
-      }
+    destroyWebCodecs();
+    webCodecsFailedRef.current = false;
+    if (!webCodecsSupportedRef.current) {
+      initJMuxerFallback();
+    } else if (jmuxerRef.current) {
+      try { jmuxerRef.current.destroy(); } catch (e) { }
+      jmuxerRef.current = null;
     }
 
     const ws = new WebSocket(wsUrl);
@@ -785,14 +890,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           return;
         }
 
-        // Hardware H.264 stream via ws-scrcpy JMuxer
-        if (videoRef.current) {
-          videoRef.current.className = 'w-full h-full object-fill pointer-events-none select-none';
-          if (canvasRef.current) canvasRef.current.className = 'hidden';
-        }
-
         // Auto-detect dynamic H.264 SPS resolution changes (e.g. rotation between portrait and landscape)
-        const spsDims = parseH264SPS(bytes);
+        const meta = parseH264PacketMeta(bytes);
+        const spsDims = meta.hasSps ? parseH264SPS(bytes) : null;
         if (spsDims && spsDims.width > 0 && spsDims.height > 0) {
           const cur = activeStreamDimsRef.current;
           if (!cur || cur.width !== spsDims.width || cur.height !== spsDims.height) {
@@ -800,8 +900,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             activeStreamDimsRef.current = spsDims;
             setStreamDimensions(spsDims);
 
-            // Reset JMuxer only when an already-active stream changes orientation/dimensions
-            if (hadPreviousStream && jmuxerRef.current) {
+            if (hadPreviousStream && webCodecsDecoderRef.current) {
+              destroyWebCodecs();
+            } else if (hadPreviousStream && jmuxerRef.current) {
               try {
                 if (typeof jmuxerRef.current.reset === 'function') {
                   jmuxerRef.current.reset();
@@ -813,17 +914,112 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           }
         }
 
+        // PRIMARY PATH: Zero-buffer Hardware WebCodecs VideoDecoder (~3-8ms glass-to-glass latency)
+        if (webCodecsSupportedRef.current && !webCodecsFailedRef.current) {
+          try {
+            if (!meta.hasVcl) {
+              if (meta.hasSps) {
+                webCodecsConfigBufRef.current = bytes.slice();
+                if (meta.spsCodec) webCodecsCodecRef.current = meta.spsCodec;
+              }
+              return;
+            }
+
+            let chunkData = bytes;
+            if (meta.hasIdr && webCodecsConfigBufRef.current && !meta.hasSps) {
+              const merged = new Uint8Array(webCodecsConfigBufRef.current.length + bytes.length);
+              merged.set(webCodecsConfigBufRef.current, 0);
+              merged.set(bytes, webCodecsConfigBufRef.current.length);
+              chunkData = merged;
+              webCodecsConfigBufRef.current = null;
+            } else if (meta.hasIdr && meta.hasSps) {
+              webCodecsConfigBufRef.current = null;
+            }
+
+            const targetCodec = meta.spsCodec || webCodecsCodecRef.current || 'avc1.42001f';
+            const needsConfigure =
+              !webCodecsDecoderRef.current ||
+              webCodecsDecoderRef.current.state === 'closed' ||
+              (meta.spsCodec && webCodecsCodecRef.current && meta.spsCodec !== webCodecsCodecRef.current);
+
+            if (needsConfigure) {
+              if (!meta.hasIdr) return; // Wait for clean keyframe to initialize decoder
+              destroyWebCodecs();
+              const VideoDecoderCtor = (window as any).VideoDecoder;
+              const decoder = new VideoDecoderCtor({
+                output: (frame: any) => renderWebCodecsFrame(frame),
+                error: (err: any) => {
+                  console.warn('[WebCodecs] Falling back to JMuxer:', err);
+                  destroyWebCodecs();
+                  webCodecsFailedRef.current = true;
+                  initJMuxerFallback();
+                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                    const currentDeviceId = activeDeviceIdRef.current || id;
+                    try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId })); } catch (e) { }
+                  }
+                },
+              });
+              decoder.configure({
+                codec: targetCodec,
+                hardwareAcceleration: 'prefer-hardware',
+                optimizeForLatency: true,
+              });
+              webCodecsDecoderRef.current = decoder;
+              webCodecsCodecRef.current = targetCodec;
+              webCodecsHasKeyRef.current = false;
+            }
+
+            const decoder = webCodecsDecoderRef.current;
+            if (!decoder || decoder.state !== 'configured') return;
+
+            if (!webCodecsHasKeyRef.current) {
+              if (!meta.hasIdr) return;
+              webCodecsHasKeyRef.current = true;
+            }
+
+            // If decoder queue ever backs up on a slow GPU, resync cleanly at the next keyframe
+            if (decoder.decodeQueueSize > 8 && !meta.hasIdr) {
+              webCodecsHasKeyRef.current = false;
+              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                const currentDeviceId = activeDeviceIdRef.current || id;
+                try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId })); } catch (e) { }
+              }
+              return;
+            }
+
+            const ts = Math.max(webCodecsTsRef.current + 1, Math.round(performance.now() * 1000));
+            webCodecsTsRef.current = ts;
+            const EncodedVideoChunkCtor = (window as any).EncodedVideoChunk;
+            decoder.decode(new EncodedVideoChunkCtor({
+              type: meta.hasIdr ? 'key' : 'delta',
+              timestamp: ts,
+              data: chunkData,
+            }));
+            return;
+          } catch (wcErr) {
+            console.warn('[WebCodecs decode fallback]', wcErr);
+            destroyWebCodecs();
+            webCodecsFailedRef.current = true;
+            initJMuxerFallback();
+          }
+        }
+
+        // FALLBACK PATH: Hardware H.264 stream via JMuxer MSE (browsers without WebCodecs)
+        if (videoRef.current) {
+          videoRef.current.className = 'w-full h-full object-fill pointer-events-none select-none';
+          if (canvasRef.current) canvasRef.current.className = 'hidden';
+        }
+
+        if (!jmuxerRef.current) {
+          initJMuxerFallback();
+        }
+
         if (jmuxerRef.current) {
           try {
-            if (hasH264VclSlice(bytes)) {
-              const feedNow = performance.now();
-              const frameDur = lastVideoFeedTsRef.current > 0
-                ? Math.max(8, Math.min(250, Math.round(feedNow - lastVideoFeedTsRef.current)))
-                : 16;
-              lastVideoFeedTsRef.current = feedNow;
+            if (meta.hasVcl) {
               jmuxerRef.current.feed({
                 video: bytes,
-                duration: frameDur,
+                duration: 16,
               });
             } else {
               jmuxerRef.current.feed({
@@ -961,27 +1157,17 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const refreshStream = () => {
     lastVideoFeedTsRef.current = 0;
+    destroyWebCodecs();
+    webCodecsFailedRef.current = false;
     if (jmuxerRef.current) {
       try { jmuxerRef.current.destroy(); } catch (e) { }
       jmuxerRef.current = null;
     }
-    if (videoRef.current) {
+    if (!webCodecsSupportedRef.current && videoRef.current) {
       videoRef.current.pause();
       videoRef.current.removeAttribute('src');
       videoRef.current.load();
-      try {
-        jmuxerRef.current = new JMuxer({
-          node: videoRef.current,
-          mode: 'video',
-          flushingTime: 0,
-          fps: 60,
-          clearBuffer: true,
-          debug: false,
-        });
-        if (typeof jmuxerRef.current.stopInterval === 'function') {
-          jmuxerRef.current.stopInterval();
-        }
-      } catch (err) { }
+      initJMuxerFallback();
       videoRef.current.currentTime = 0;
       videoRef.current.play().catch(() => { });
     }

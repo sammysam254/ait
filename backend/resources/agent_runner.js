@@ -613,7 +613,7 @@ function flushTouchPacer(serial) {
     sendScrcpyTouch(sock, 2, mv.x, mv.y, mv.w, mv.h);
 
     if (pacer.pendingUp) {
-      const settleMs = pacer.emaSpeed >= 900 ? (18 + Math.floor(Math.random() * 14)) : 0;
+      const settleMs = pacer.emaSpeed >= 2600 ? (10 + Math.floor(Math.random() * 8)) : 0;
       if (settleMs > 0) {
         pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
       } else {
@@ -710,11 +710,11 @@ async function injectInput(serial, action, data) {
               if (!pacer.timer) {
                 pacer.timer = setTimeout(() => flushTouchPacer(serial), 2);
               }
-            } else if (pacer.emaSpeed >= 900) {
-              // Fast mouse/touch flick: natural variable thumb-settle (18-31ms) avoids both rocket flings and fixed robot timing
+            } else if (pacer.emaSpeed >= 2600) {
+              // Only extreme mouse flicks get a brief natural thumb-settle (10-17ms); normal swipes lift at 0ms
               sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
               pacer.pendingUp = { x, y, w: targetW, h: targetH };
-              const settleMs = 18 + Math.floor(Math.random() * 14);
+              const settleMs = 10 + Math.floor(Math.random() * 8);
               pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
             } else {
               clearTouchPacer(serial);
@@ -1547,8 +1547,8 @@ function startStream(deviceId, targetSerial) {
             framesSent++;
           } else {
             if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
-              // 256KB buffer ceiling: drop stale P-frames early instead of accumulating multi-second queue lag
-              if (ws.bufferedAmount <= 256 * 1024) {
+              // 96KB buffer ceiling: drop stale P-frames early instead of accumulating queue lag
+              if (ws.bufferedAmount <= 96 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
@@ -1696,10 +1696,10 @@ function startStream(deviceId, targetSerial) {
         'audio=false',
         'max_size=720',
         'max_fps=60',
-        'video_bit_rate=1100000',
+        'video_bit_rate=1500000',
       ];
       if (!compactScrcpySerials.has(serial)) {
-        scrcpyArgs.push('video_codec_options=i-frame-interval=1,repeat-previous-frame-after:long=250000');
+        scrcpyArgs.push('video_codec_options=i-frame-interval=2,repeat-previous-frame-after:long=250000');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 

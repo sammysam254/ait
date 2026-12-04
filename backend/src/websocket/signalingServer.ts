@@ -392,9 +392,9 @@ export class SignalingServer {
   private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean) {
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
     const buffered = viewer.ws.bufferedAmount;
-    if (isAudio && buffered > 64 * 1024) return;
-    if (!isAudio && !isCritical && buffered > 128 * 1024) return;
-    if (!isAudio && isCritical && buffered > 512 * 1024) return;
+    if (isAudio && buffered > 48 * 1024) return;
+    if (!isAudio && !isCritical && buffered > 96 * 1024) return;
+    if (!isAudio && isCritical && buffered > 384 * 1024) return;
     viewer.ws.send(payload);
   }
 
