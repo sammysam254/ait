@@ -966,6 +966,8 @@ const audioEnabledSerials = new Set(); // serials with explicit viewer audio opt
 const deviceQuality = new Map();       // serial -> 'low' | 'medium' | 'high' (default 'medium')
 const webrtcPeers = new Map();         // viewerId -> { pc, videoDc, ctrlDc, serial, deviceId, videoOpen, ctrlOpen, seq }
 const wsVideoPausedSerials = new Set(); // serials where all viewers are on WebRTC UDP (skip duplicate WS video upload)
+const wsAwaitingKeyframe = new Set();   // serials waiting for next clean IDR after extreme WS congestion drop
+const pushedStealthJars = new Set();    // serials that already have scrcpy-server jar pushed (saves 400ms on restart)
 
 const PONG_BUF = Buffer.from([0x50, 0x4f, 0x4e, 0x47]); // 'PONG'
 const WEBRTC_MAX_CHUNK = 56 * 1024;
@@ -1136,7 +1138,7 @@ function getQualityProfile(serial) {
   const q = deviceQuality.get(serial) || 'medium';
   if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 350000 };
   if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1400000 };
-  return { maxSize: 720, maxFps: 60, bitRate: 1000000 };
+  return { maxSize: 640, maxFps: 60, bitRate: 750000 };
 }
 
 function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
@@ -1446,12 +1448,16 @@ async function handleMessage(msg) {
           serialToActiveDeviceId.set(targetSerial, deviceId);
           deviceIdToSerial.set(deviceId, targetSerial);
         }
-        const cached = getFreshCachedKeyframe(targetSerial);
+        // Send latest warm keyframe immediately so switching streams shows video in 1 RTT (no 600ms RESET_VIDEO teardown!)
+        const cached = cachedKeyframes.get(targetSerial);
         if (cached && ws && ws.readyState === 1) {
           const targetDevId = serialToActiveDeviceId.get(targetSerial) || deviceId;
           try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), cached])); } catch (e) {}
         }
-        safeRequestKeyframe(targetSerial);
+        // Only trigger RESET_VIDEO if stream isn't warm yet or has no cached keyframe (natural i-frame-interval=1 updates every 1s!)
+        if (!activeStreams.has(targetSerial) || !cached) {
+          safeRequestKeyframe(targetSerial);
+        }
         wakePhone(targetSerial);
         startStream(deviceId, targetSerial);
         if (audioEnabledSerials.has(targetSerial)) {
@@ -1517,13 +1523,8 @@ async function handleMessage(msg) {
         streamingToCloud.delete(targetSerial);
         audioEnabledSerials.delete(targetSerial);
         wsVideoPausedSerials.delete(targetSerial);
+        wsAwaitingKeyframe.delete(targetSerial);
         closeWebRtcPeersForSerial(targetSerial);
-        cachedKeyframes.delete(targetSerial);
-        cachedKeyframeTs.delete(targetSerial);
-        if (deviceId) {
-          cachedKeyframes.delete(deviceId);
-          cachedKeyframeTs.delete(deviceId);
-        }
         activeStreams.get(targetSerial)?.stopAudio?.();
         console.log(`[StreamBridge] ⏸️ 0 viewers — paused cloud upload & audio (video/control warm) for: ${targetSerial}`);
       }
@@ -1743,14 +1744,15 @@ function startStream(deviceId, targetSerial) {
 
   const deviceIdBuf = Buffer.from(deviceId, 'utf8');
 
-  // If capture pipeline is already running for this physical device serial, push fresh keyframe if available and request live IDR
+  // If capture pipeline is already running for this physical device serial, stream is already warm (no RESET_VIDEO teardown!)
   if (activeStreams.has(serial)) {
-    const cached = getFreshCachedKeyframe(serial);
+    const cached = cachedKeyframes.get(serial);
     if (cached && ws && ws.readyState === 1) {
-      console.log(`[StreamBridge] ⚡ Immediate sync: pushing fresh keyframe to viewer for ${serial}`);
+      console.log(`[StreamBridge] ⚡ Instant warm switch: pushing keyframe for ${serial}`);
       ws.send(Buffer.concat([deviceIdBuf, cached]));
+    } else {
+      safeRequestKeyframe(serial);
     }
-    safeRequestKeyframe(serial);
     return;
   }
 
@@ -1896,6 +1898,7 @@ function startStream(deviceId, targetSerial) {
               cachedKeyframes.set(deviceId, fullKeyframe);
               cachedKeyframeTs.set(deviceId, kfTs);
             }
+            wsAwaitingKeyframe.delete(serial);
             const sentUdp = sendVideoToWebRtcPeers(serial, fullKeyframe, true);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
               const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
@@ -1906,14 +1909,16 @@ function startStream(deviceId, targetSerial) {
             if (sentUdp || streamingToCloud.has(serial)) framesSent++;
           } else {
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
-            if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
-              // 128KB ceiling with GOP-aware drop: never break mid-GOP P-frame chain during fast swipes
-              if (ws.bufferedAmount <= 128 * 1024) {
+            if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
+              // 512KB ceiling across multi-phone host + GOP-aware drop: never drop screen-transition P-frames!
+              if (ws.bufferedAmount <= 512 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
                 }
                 framesSent++;
+              } else {
+                wsAwaitingKeyframe.add(serial);
               }
             } else if (sentUdp) {
               framesSent++;
@@ -2007,9 +2012,10 @@ function startStream(deviceId, targetSerial) {
   // ─── PIPELINE 1: Video + Control (always rock-solid, audio=false) ───────────────
   (async () => {
     try {
-      // Push scrcpy-server once with pure random hidden dotfile name
-      if (scrcpyServerJarPath) {
+      // Push scrcpy-server once per device session (skips redundant 400ms adb push on fast restarts)
+      if (scrcpyServerJarPath && !pushedStealthJars.has(serial)) {
         await execAdb(['-s', serial, 'push', scrcpyServerJarPath, remoteJarPath]);
+        pushedStealthJars.add(serial);
       }
 
       // Dedicated per-device port and ADB reverse tunnel

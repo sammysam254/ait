@@ -563,7 +563,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       connectStream(wsUrl, shareSessionToken!);
     } else if (id) {
       activeDeviceIdRef.current = id;
-      loadDevice();
+      // Start WebSocket video stream IMMEDIATELY (0ms wait) in parallel with HTTP device metadata fetch!
+      const cachedToken = localStorage.getItem('vtx_token');
+      if (cachedToken) {
+        const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsHost = import.meta.env.VITE_STREAM_WS_HOST || 'api-streams.vertext.online';
+        const fastWsUrl = `${wsProto}//${wsHost}/ws?token=${encodeURIComponent(cachedToken)}&deviceId=${id}`;
+        connectStream(fastWsUrl, cachedToken);
+      }
+      loadDevice(!cachedToken);
     }
 
     return () => {
@@ -609,7 +617,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
   }, [id, shareSessionToken, shareDeviceId]);
 
-  const loadDevice = async (retries = 3) => {
+  const loadDevice = async (shouldConnectStream = true, retries = 3) => {
     try {
       const targetId = activeDeviceIdRef.current || id!;
       const data = await ApiService.getDevice(targetId);
@@ -618,12 +626,17 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       const allowCtrl = searchParams.get('control') !== 'false' && (data.permissions?.can_control ?? true);
       setCanControl(allowCtrl);
       if (data.device && data.device.id) {
+        const canonicalChanged = data.device.id !== activeDeviceIdRef.current;
         activeDeviceIdRef.current = data.device.id;
         if (data.device.id !== id) {
           window.history.replaceState(null, '', `/viewer/${data.device.id}${window.location.search}`);
         }
+        if (shouldConnectStream || canonicalChanged || !wsRef.current || wsRef.current.readyState > WebSocket.OPEN) {
+          connectStream(data.streamWsUrl, data.streamToken);
+        }
+      } else if (shouldConnectStream || !wsRef.current || wsRef.current.readyState > WebSocket.OPEN) {
+        connectStream(data.streamWsUrl, data.streamToken);
       }
-      connectStream(data.streamWsUrl, data.streamToken);
     } catch (e: any) {
       if (e.status === 402 || e.subscriptionExpired || (e.message && e.message.includes('Subscription'))) {
         setStatus('subscription-expired');
@@ -631,7 +644,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         return;
       }
       if (retries > 0) {
-        setTimeout(() => loadDevice(retries - 1), 1500);
+        setTimeout(() => loadDevice(shouldConnectStream, retries - 1), 1500);
       } else {
         setStatus('error');
         setErrorMessage(e.message || 'Failed to load device.');
