@@ -418,7 +418,7 @@ export class SignalingServer {
     const buffered = viewer.ws.bufferedAmount;
     const inFlight = viewer.inFlightFrames || 0;
     if (isAudio && (buffered > 32 * 1024 || inFlight >= 4)) return;
-    if (!isAudio && !isCritical && (buffered > 128 * 1024 || inFlight >= 16)) {
+    if (!isAudio && !isCritical && (buffered > 256 * 1024 || inFlight >= 24)) {
       // Mark awaitingKeyframe so we never feed broken P-frames into WebCodecs/JMuxer, and request a clean IDR
       viewer.awaitingKeyframe = true;
       const now = Date.now();
@@ -428,7 +428,7 @@ export class SignalingServer {
       }
       return;
     }
-    if (!isAudio && isCritical && (buffered > 512 * 1024 || inFlight >= 24)) {
+    if (!isAudio && isCritical && (buffered > 512 * 1024 || inFlight >= 32)) {
       viewer.awaitingKeyframe = true;
       return;
     }

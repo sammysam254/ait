@@ -982,6 +982,17 @@ function closeWebRtcPeer(viewerId) {
   try { peer.videoDc?.close(); } catch (e) {}
   try { peer.ctrlDc?.close(); } catch (e) {}
   try { peer.pc?.close(); } catch (e) {}
+  // If no open WebRTC video peers remain for this serial, resume WebSocket video immediately (zero black screen)
+  let hasOpenUdp = false;
+  for (const p of webrtcPeers.values()) {
+    if (p.serial === peer.serial && p.videoOpen) {
+      hasOpenUdp = true;
+      break;
+    }
+  }
+  if (!hasOpenUdp) {
+    wsVideoPausedSerials.delete(peer.serial);
+  }
 }
 
 function closeWebRtcPeersForSerial(serial) {
@@ -2004,7 +2015,7 @@ function startStream(deviceId, targetSerial) {
         `video_bit_rate=${qp.bitRate}`,
       ];
       if (!compactScrcpySerials.has(serial)) {
-        scrcpyArgs.push('video_codec_options=i-frame-interval=2');
+        scrcpyArgs.push('video_codec_options=i-frame-interval=1');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 

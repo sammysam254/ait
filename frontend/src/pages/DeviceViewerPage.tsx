@@ -267,6 +267,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const webCodecsRafRef = useRef<number | null>(null);
   const webCodecsTsRef = useRef<number>(0);
   const webCodecsFailedRef = useRef<boolean>(false);
+  const webCodecsSwFallbackRef = useRef<boolean>(false);
   const hasPaintedFrameRef = useRef<boolean>(false);
   const lastAutoKfReqRef = useRef<number>(0);
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -636,7 +637,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
-  const destroyWebCodecs = () => {
+  const destroyWebCodecs = (preserveConfig = false) => {
     if (webCodecsRafRef.current !== null) {
       cancelAnimationFrame(webCodecsRafRef.current);
       webCodecsRafRef.current = null;
@@ -655,7 +656,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
     webCodecsCodecRef.current = null;
     webCodecsHasKeyRef.current = false;
-    webCodecsConfigBufRef.current = null;
+    if (!preserveConfig) {
+      webCodecsConfigBufRef.current = null;
+    }
   };
 
   const initJMuxerFallback = () => {
@@ -776,6 +779,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     lastVideoFeedTsRef.current = 0;
     hasPaintedFrameRef.current = false;
     lastAutoKfReqRef.current = 0;
+    webCodecsSwFallbackRef.current = false;
     destroyWebCodecs();
     webCodecsFailedRef.current = false;
     if (!webCodecsSupportedRef.current) {
@@ -838,7 +842,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           setStreamDimensions(spsDims);
 
           if (hadPreviousStream && webCodecsDecoderRef.current) {
-            destroyWebCodecs();
+            destroyWebCodecs(true);
           } else if (hadPreviousStream && jmuxerRef.current) {
             try {
               if (typeof jmuxerRef.current.reset === 'function') {
@@ -890,15 +894,21 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               }
               return;
             }
-            destroyWebCodecs();
+            destroyWebCodecs(true);
             const VideoDecoderCtor = (window as any).VideoDecoder;
             const decoder = new VideoDecoderCtor({
               output: (frame: any) => renderWebCodecsFrame(frame),
               error: (err: any) => {
-                console.warn('[WebCodecs] Falling back to JMuxer:', err);
-                destroyWebCodecs();
-                webCodecsFailedRef.current = true;
-                initJMuxerFallback();
+                if (!webCodecsSwFallbackRef.current) {
+                  console.warn('[WebCodecs] Hardware decode error, retrying software WebCodecs:', err);
+                  webCodecsSwFallbackRef.current = true;
+                  destroyWebCodecs(true);
+                } else {
+                  console.warn('[WebCodecs] Falling back to JMuxer:', err);
+                  destroyWebCodecs();
+                  webCodecsFailedRef.current = true;
+                  initJMuxerFallback();
+                }
                 if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
                   const devId = activeDeviceIdRef.current || id;
                   try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: devId })); } catch (e) { }
@@ -907,7 +917,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             });
             decoder.configure({
               codec: targetCodec,
-              hardwareAcceleration: 'prefer-hardware',
+              hardwareAcceleration: webCodecsSwFallbackRef.current ? 'prefer-software' : 'prefer-hardware',
               optimizeForLatency: true,
             });
             webCodecsDecoderRef.current = decoder;
@@ -1762,10 +1772,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!coords) return;
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
-    // Send first move immediately (0ms) for instant swipe start, then sync subsequent moves cleanly to VSync rAF
+    // Official ws-scrcpy 1:1 tracking: send first MOVE immediately (0ms, pixel-1), sync subsequent moves to VSync rAF
     if (!isPointerDraggingRef.current) {
-      const dist = Math.hypot(coords.x - pointerDownPosRef.current.x, coords.y - pointerDownPosRef.current.y);
-      if (dist < 2) return;
       isPointerDraggingRef.current = true;
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
       return;
