@@ -1692,19 +1692,35 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     return () => clearInterval(pruneTimer);
   }, [id]);
 
-  const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
-  const moveTimerRef = useRef<number | null>(null);
+  const pendingMoveRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
+  const moveRafRef = useRef<number | null>(null);
 
-  // High-performance unified Pointer Events for mouse, mobile touch, and stylus with 0ms delay
+  // Attach native non-passive touch listeners on mobile so iOS Safari / Android Chrome NEVER steal swipes or scroll
+  useEffect(() => {
+    const el = overlayRef.current;
+    if (!el) return;
+    const preventNativeTouch = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+    };
+    el.addEventListener('touchstart', preventNativeTouch, { passive: false });
+    el.addEventListener('touchmove', preventNativeTouch, { passive: false });
+    el.addEventListener('touchend', preventNativeTouch, { passive: false });
+    return () => {
+      el.removeEventListener('touchstart', preventNativeTouch);
+      el.removeEventListener('touchmove', preventNativeTouch);
+      el.removeEventListener('touchend', preventNativeTouch);
+    };
+  }, []);
+
+  // Official ws-scrcpy 1:1 Pointer Handler: 0ms DOWN/UP, VSync rAF MOVE (zero setTimeout, zero tap-slop freeze)
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.isPrimary) return;
-    if (e.button !== undefined && e.button !== 0) return; // Only main button
+    if (e.button !== undefined && e.button !== 0) return;
     if (e.cancelable) e.preventDefault();
     if (!canControl) return;
 
     if (overlayRef.current) {
       cachedRectRef.current = overlayRef.current.getBoundingClientRect();
-      // Never call focus() on mobile touchscreens — causes viewport jump and cancels pointer capture on iOS/Android
       if (e.pointerType !== 'touch') {
         overlayRef.current.focus();
       }
@@ -1717,24 +1733,23 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch (err) { }
 
-    const now = performance.now();
     activePointerIdRef.current = e.pointerId;
     pointerDownPosRef.current = {
       x: coords.x,
       y: coords.y,
       clientX: e.clientX,
       clientY: e.clientY,
-      time: now,
+      time: performance.now(),
     };
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
     isPointerDraggingRef.current = false;
     pendingMoveRef.current = null;
-    if (moveTimerRef.current !== null) {
-      clearTimeout(moveTimerRef.current);
-      moveTimerRef.current = null;
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
     }
 
-    // Send touch_down IMMEDIATELY via 12-byte binary fast-path with 0ms delay!
+    // Immediate 0ms AMOTION_EVENT_ACTION_DOWN
     sendBinaryTouch(0, coords.x, coords.y, coords.width, coords.height);
   };
 
@@ -1747,44 +1762,25 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!coords) return;
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
-    const dx = coords.x - pointerDownPosRef.current.x;
-    const dy = coords.y - pointerDownPosRef.current.y;
-    const dist = Math.hypot(dx, dy);
-    const isTouch = e.pointerType === 'touch';
-
-    // Mobile thumbs wobble 5-10px during a normal tap; desktop mouse jitter is <3px
+    // Send first move immediately (0ms) for instant swipe start, then sync subsequent moves cleanly to VSync rAF
     if (!isPointerDraggingRef.current) {
-      if (dist < (isTouch ? 10 : 3)) return;
+      const dist = Math.hypot(coords.x - pointerDownPosRef.current.x, coords.y - pointerDownPosRef.current.y);
+      if (dist < 2) return;
       isPointerDraggingRef.current = true;
-      lastMoveSentRef.current = performance.now();
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
       return;
     }
 
-    // Adaptive move pacing: 22ms (45Hz) on mobile touch / 16ms (60Hz) on desktop prevents uplink packet flooding
-    const paceMs = isTouch ? 22 : 16;
-    const now = performance.now();
-    const elapsed = now - lastMoveSentRef.current;
-    if (elapsed >= paceMs) {
-      if (moveTimerRef.current !== null) {
-        clearTimeout(moveTimerRef.current);
-        moveTimerRef.current = null;
-      }
-      pendingMoveRef.current = null;
-      lastMoveSentRef.current = now;
-      sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
-    } else {
-      pendingMoveRef.current = coords;
-      if (moveTimerRef.current === null) {
-        moveTimerRef.current = window.setTimeout(() => {
-          moveTimerRef.current = null;
-          if (pendingMoveRef.current && pointerDownPosRef.current) {
-            lastMoveSentRef.current = performance.now();
-            sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
-            pendingMoveRef.current = null;
-          }
-        }, Math.max(1, Math.ceil(paceMs - elapsed)));
-      }
+    pendingMoveRef.current = coords;
+    if (moveRafRef.current === null) {
+      moveRafRef.current = requestAnimationFrame(() => {
+        moveRafRef.current = null;
+        const mv = pendingMoveRef.current;
+        if (mv && pointerDownPosRef.current) {
+          pendingMoveRef.current = null;
+          sendBinaryTouch(2, mv.x, mv.y, mv.width, mv.height);
+        }
+      });
     }
   };
 
@@ -1793,9 +1789,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (e.cancelable) e.preventDefault();
 
-    if (moveTimerRef.current !== null) {
-      clearTimeout(moveTimerRef.current);
-      moveTimerRef.current = null;
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
     }
 
     try {
@@ -1806,11 +1802,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const endPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
 
     if (pendingMoveRef.current) {
-      sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
+      sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y, pendingMoveRef.current.width, pendingMoveRef.current.height);
       pendingMoveRef.current = null;
     }
 
-    // Instant pure physical release at exact final coordinates
+    // Immediate 0ms AMOTION_EVENT_ACTION_UP at exact final position
     sendBinaryTouch(1, endPos.x, endPos.y);
 
     activePointerIdRef.current = null;
@@ -1822,9 +1818,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-    if (moveTimerRef.current !== null) {
-      clearTimeout(moveTimerRef.current);
-      moveTimerRef.current = null;
+    if (moveRafRef.current !== null) {
+      cancelAnimationFrame(moveRafRef.current);
+      moveRafRef.current = null;
     }
     if (pointerDownPosRef.current && canControl) {
       const coords = getDeviceCoords(e.clientX, e.clientY);
@@ -1843,14 +1839,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   useEffect(() => {
     const onGlobalPointerUp = (e: PointerEvent) => {
       if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-      if (moveTimerRef.current !== null) {
-        clearTimeout(moveTimerRef.current);
-        moveTimerRef.current = null;
+      if (moveRafRef.current !== null) {
+        cancelAnimationFrame(moveRafRef.current);
+        moveRafRef.current = null;
       }
       if (pointerDownPosRef.current && canControl) {
         const endPos = pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
         if (pendingMoveRef.current) {
-          sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
+          sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y, pendingMoveRef.current.width, pendingMoveRef.current.height);
         }
         sendBinaryTouch(1, endPos.x, endPos.y);
         activePointerIdRef.current = null;

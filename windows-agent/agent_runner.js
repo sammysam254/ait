@@ -718,19 +718,11 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
     sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
   } else if (actionByte === 2) {
-    const prev = lastTouchState.get(serial);
-    // Drop <8ms TCP burst arrivals with 0ms timer overhead so Android VelocityTracker never sees rocket-fling spikes
-    if (prev && prev.isDown && now - prev.time < 8) {
-      return;
-    }
+    // Pure ws-scrcpy 1:1 MOVE injection (0ms, no move dropping, smooth stealth capacitive pressure preserved)
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
     sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
   } else if (actionByte === 1) {
-    const prev = lastTouchState.get(serial);
-    // If a big TCP jump arrived right before UP, anchor at final point so release doesn't spike velocity
-    if (prev && prev.isDown && now - prev.time < 12 && Math.hypot(x - prev.x, y - prev.y) > 35) {
-      sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
-    }
+    // Pure ws-scrcpy 1:1 UP injection at exact final release coordinates
     lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
     sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
   }
@@ -767,23 +759,13 @@ async function injectInput(serial, action, data) {
           return true;
         }
         case 'touch_move': {
-          const now = Date.now();
-          const prev = lastTouchState.get(serial);
-          if (prev && prev.isDown && now - prev.time < 8) {
-            return true;
-          }
-          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: Date.now() });
           sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
           return true;
         }
         case 'touch_up': {
           clearTouchPacer(serial);
-          const now = Date.now();
-          const prev = lastTouchState.get(serial);
-          if (prev && prev.isDown && now - prev.time < 12 && Math.hypot(x - prev.x, y - prev.y) > 35) {
-            sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
-          }
-          lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
+          lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: Date.now() });
           sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
           return true;
         }
