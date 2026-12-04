@@ -392,9 +392,9 @@ export class SignalingServer {
   private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean) {
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
     const buffered = viewer.ws.bufferedAmount;
-    if (isAudio && buffered > 48 * 1024) return;
-    if (!isAudio && !isCritical && buffered > 96 * 1024) return;
-    if (!isAudio && isCritical && buffered > 384 * 1024) return;
+    if (isAudio && buffered > 16 * 1024) return;
+    if (!isAudio && !isCritical && buffered > 32 * 1024) return;
+    if (!isAudio && isCritical && buffered > 256 * 1024) return;
     viewer.ws.send(payload);
   }
 
@@ -865,6 +865,19 @@ export class SignalingServer {
             // Forward viewer signaling to the agent
             if (agentSession) {
               agentSession.ws.send(JSON.stringify(msg));
+            }
+            break;
+          }
+
+          case 'set-audio':
+          case 'set-quality': {
+            if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
+              room.agent = agentSession;
+              agentSession.ws.send(JSON.stringify({
+                ...msg,
+                deviceId: msg.deviceId || deviceId,
+                serial: serial || (dev ? dev.adb_serial : ''),
+              }));
             }
             break;
           }

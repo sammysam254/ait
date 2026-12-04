@@ -928,6 +928,15 @@ let activeStreams = new Map();     // serial -> { stop, serial }
 let cachedKeyframes = new Map();   // serial -> Buffer
 let cachedKeyframeTs = new Map();  // serial -> timestamp (prevents replaying stale previous screens)
 const streamingToCloud = new Set(); // serials with >= 1 active viewer (0 viewers = 0 cloud bandwidth)
+const audioEnabledSerials = new Set(); // serials with explicit viewer audio opt-in (saves 1.54 Mbps PCM!)
+const deviceQuality = new Map();       // serial -> 'low' | 'medium' | 'high' (default 'medium')
+
+function getQualityProfile(serial) {
+  const q = deviceQuality.get(serial) || 'medium';
+  if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 350000 };
+  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1100000 };
+  return { maxSize: 640, maxFps: 45, bitRate: 600000 };
+}
 
 function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
   const ts = cachedKeyframeTs.get(key) || 0;
@@ -1197,7 +1206,42 @@ async function handleMessage(msg) {
         safeRequestKeyframe(targetSerial);
         wakePhone(targetSerial);
         startStream(deviceId, targetSerial);
-        activeStreams.get(targetSerial)?.ensureAudio?.();
+        if (audioEnabledSerials.has(targetSerial)) {
+          activeStreams.get(targetSerial)?.ensureAudio?.();
+        }
+      }
+      break;
+    }
+
+    case 'set-audio': {
+      const { deviceId, serial, enabled } = msg;
+      const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
+      if (targetSerial) {
+        if (enabled) {
+          audioEnabledSerials.add(targetSerial);
+          activeStreams.get(targetSerial)?.ensureAudio?.();
+        } else {
+          audioEnabledSerials.delete(targetSerial);
+          activeStreams.get(targetSerial)?.stopAudio?.();
+        }
+      }
+      break;
+    }
+
+    case 'set-quality': {
+      const { deviceId, serial, quality } = msg;
+      const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
+      if (targetSerial && (quality === 'low' || quality === 'medium' || quality === 'high')) {
+        const prev = deviceQuality.get(targetSerial) || 'medium';
+        if (prev !== quality) {
+          deviceQuality.set(targetSerial, quality);
+          console.log(`[StreamBridge] 🎚️ Switching ${targetSerial} stream quality: ${prev} -> ${quality}`);
+          const existing = activeStreams.get(targetSerial);
+          if (existing) {
+            try { existing.stop(); } catch (e) {}
+            setTimeout(() => startStream(deviceId || serialToActiveDeviceId.get(targetSerial), targetSerial), 250);
+          }
+        }
       }
       break;
     }
@@ -1223,6 +1267,7 @@ async function handleMessage(msg) {
       const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
       if (targetSerial) {
         streamingToCloud.delete(targetSerial);
+        audioEnabledSerials.delete(targetSerial);
         cachedKeyframes.delete(targetSerial);
         cachedKeyframeTs.delete(targetSerial);
         if (deviceId) {
@@ -1577,8 +1622,8 @@ function startStream(deviceId, targetSerial) {
             framesSent++;
           } else {
             if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
-              // 96KB buffer ceiling: drop stale P-frames early instead of accumulating queue lag
-              if (ws.bufferedAmount <= 96 * 1024) {
+              // 32KB buffer ceiling: drop stale P-frames immediately to prevent TCP head-of-line bufferbloat
+              if (ws.bufferedAmount <= 32 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}
@@ -1614,7 +1659,7 @@ function startStream(deviceId, targetSerial) {
 
     function flushAudio() {
       if (audioBatch.length === 0) return;
-      if (streamingToCloud.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 256 * 1024) {
+      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 16 * 1024) {
         const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
         if (targetDevId) {
           try {
@@ -1716,6 +1761,7 @@ function startStream(deviceId, targetSerial) {
       server.on('error', (err) => console.error(`[StreamBridge] Video server error for ${serial}:`, err.message));
 
       // Keep cmdline well under 256 bytes (Samsung Android 11 OMX crashes with SIGABRT if /proc/self/cmdline > 256B)
+      const qp = getQualityProfile(serial);
       const scrcpyArgs = [
         '-s', serial, 'shell',
         `CLASSPATH=${remoteJarPath}`,
@@ -1724,9 +1770,9 @@ function startStream(deviceId, targetSerial) {
         `scid=${scid}`,
         'cleanup=false',
         'audio=false',
-        'max_size=720',
-        'max_fps=60',
-        'video_bit_rate=1000000',
+        `max_size=${qp.maxSize}`,
+        `max_fps=${qp.maxFps}`,
+        `video_bit_rate=${qp.bitRate}`,
       ];
       if (!compactScrcpySerials.has(serial)) {
         scrcpyArgs.push('video_codec_options=i-frame-interval=2,low-latency=1,max-bframes=0');
@@ -1760,11 +1806,11 @@ function startStream(deviceId, targetSerial) {
         }
       });
 
-      // ─── PIPELINE 2: On-demand Audio (starts only when a viewer is watching) ─
-      if (streamingToCloud.has(serial)) {
+      // ─── PIPELINE 2: Opt-in Audio (ONLY starts when viewer clicks Audio ON — saves 1.54 Mbps raw PCM!) ─
+      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial)) {
         setTimeout(() => {
-          if (active && streamingToCloud.has(serial) && !audioProc) startAudioPipeline();
-        }, 1200);
+          if (active && streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && !audioProc) startAudioPipeline();
+        }, 400);
       }
 
     } catch (err) {

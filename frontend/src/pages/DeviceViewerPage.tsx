@@ -228,8 +228,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [fps, setFps] = useState(60);
   const [latency, setLatency] = useState(24);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('high');
-  const [isMuted, setIsMuted] = useState(false);
+  const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('medium');
+  const [isMuted, setIsMuted] = useState(true);
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
   const [showKeyboardInput, setShowKeyboardInput] = useState(false);
@@ -408,17 +408,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     } catch (e) { }
   };
 
-  useEffect(() => {
-    const unlockAudio = () => {
-      startAudio();
-    };
-    window.addEventListener('pointerdown', unlockAudio, { once: true });
-    window.addEventListener('keydown', unlockAudio, { once: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlockAudio);
-      window.removeEventListener('keydown', unlockAudio);
-    };
-  }, []);
+  // Audio is strictly opt-in via the Audio button so 1.54 Mbps raw PCM never bloats latency by default
 
   // Prevent multiple background tabs from echoing / playing duplicate audio
   useEffect(() => {
@@ -446,13 +436,29 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
       audioCtxRef.current.suspend().catch(() => { });
     }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const currentDeviceId = activeDeviceIdRef.current || id;
+      try { wsRef.current.send(JSON.stringify({ type: 'set-audio', deviceId: currentDeviceId, enabled: false })); } catch (e) { }
+    }
   };
 
   const toggleAudio = () => {
     if (isMuted) {
       startAudio();
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        const currentDeviceId = activeDeviceIdRef.current || id;
+        try { wsRef.current.send(JSON.stringify({ type: 'set-audio', deviceId: currentDeviceId, enabled: true })); } catch (e) { }
+      }
     } else {
       stopAudio();
+    }
+  };
+
+  const handleQualityChange = (q: 'high' | 'medium' | 'low') => {
+    setQuality(q);
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const currentDeviceId = activeDeviceIdRef.current || id;
+      try { wsRef.current.send(JSON.stringify({ type: 'set-quality', deviceId: currentDeviceId, quality: q })); } catch (e) { }
     }
   };
 
@@ -1429,7 +1435,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!e.isPrimary) return;
     if (e.button !== undefined && e.button !== 0) return; // Only main button
     if (e.cancelable) e.preventDefault();
-    startAudio();
     if (!canControl) return;
 
     if (overlayRef.current) {
@@ -1743,7 +1748,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             {(['high', 'medium', 'low'] as const).map((q) => (
               <button
                 key={q}
-                onClick={() => setQuality(q)}
+                onClick={() => handleQualityChange(q)}
                 className={`px-2 py-0.5 rounded uppercase text-[10px] font-semibold transition ${quality === q ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-gray-200'
                   }`}
               >
