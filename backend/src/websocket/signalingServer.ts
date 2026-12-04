@@ -44,6 +44,7 @@ interface ClientSession {
   controlOnly?: boolean;
   audioEnabled?: boolean;
   inFlightFrames?: number;
+  supportsBinaryTouch?: boolean;
   role?: string;
   userId?: string;
   agentId?: string;
@@ -441,44 +442,16 @@ export class SignalingServer {
 
           if (!targetDeviceId) return;
 
-          // Detect SPS / PPS config headers and IDR keyframes (zero-allocation hot path)
-          const { isConfig, isCritical } = isH264ConfigOrKeyframe(videoPayload);
-
           const room = this.getRoom(targetDeviceId);
           room.agent = session;
-          const nowKf = Date.now();
-          if (isConfig) {
-            room.lastHeader = videoPayload;
-            if (videoPayload.length > 128) {
-              room.lastKeyframe = videoPayload;
-              room.lastKeyframeAt = nowKf;
-            }
-          } else if (isCritical) {
-            room.lastKeyframe = room.lastHeader ? Buffer.concat([room.lastHeader, videoPayload]) : videoPayload;
-            room.lastKeyframeAt = nowKf;
-          }
-
-          // Resolve device alias (UUID <-> adb_serial) via O(1) room cache
           const altDeviceId = this.resolveAltDeviceId(targetDeviceId, room);
           const altRoom = altDeviceId ? this.getRoom(altDeviceId) : null;
-          if (altRoom) {
-            altRoom.agent = session;
-            if (isConfig) {
-              altRoom.lastHeader = videoPayload;
-              if (videoPayload.length > 128) {
-                altRoom.lastKeyframe = videoPayload;
-                altRoom.lastKeyframeAt = nowKf;
-              }
-            } else if (isCritical && room.lastKeyframe) {
-              altRoom.lastKeyframe = room.lastKeyframe;
-              altRoom.lastKeyframeAt = room.lastKeyframeAt;
-            }
-          }
+          if (altRoom) altRoom.agent = session;
 
           const hasRoomViewers = room.viewers.size > 0;
           const hasAltViewers = !!(altRoom && altRoom.viewers.size > 0);
           if (!hasRoomViewers && !hasAltViewers) {
-            // Proactively silence idle device streams (especially older agents) so 0-viewer phones don't burn VPS CPU
+            // Short-circuit BEFORE H.264 parsing or Buffer.concat to eliminate idle-stream CPU burn
             const nowIdle = Date.now();
             if (!room.lastIdleNoticeAt || nowIdle - room.lastIdleNoticeAt > 5000) {
               room.lastIdleNoticeAt = nowIdle;
@@ -492,6 +465,35 @@ export class SignalingServer {
           }
 
           const isAudio = videoPayload.length > 4 && videoPayload[0] === 0x41 && videoPayload[1] === 0x55 && videoPayload[2] === 0x44 && videoPayload[3] === 0x3a;
+          let isCritical = false;
+          if (!isAudio) {
+            const parsed = isH264ConfigOrKeyframe(videoPayload);
+            isCritical = parsed.isCritical;
+            const nowKf = Date.now();
+            if (parsed.isConfig) {
+              room.lastHeader = videoPayload;
+              if (videoPayload.length > 128) {
+                room.lastKeyframe = videoPayload;
+                room.lastKeyframeAt = nowKf;
+              }
+            } else if (isCritical) {
+              room.lastKeyframe = room.lastHeader ? Buffer.concat([room.lastHeader, videoPayload]) : videoPayload;
+              room.lastKeyframeAt = nowKf;
+            }
+            if (altRoom) {
+              if (parsed.isConfig) {
+                altRoom.lastHeader = videoPayload;
+                if (videoPayload.length > 128) {
+                  altRoom.lastKeyframe = videoPayload;
+                  altRoom.lastKeyframeAt = nowKf;
+                }
+              } else if (isCritical && room.lastKeyframe) {
+                altRoom.lastKeyframe = room.lastKeyframe;
+                altRoom.lastKeyframeAt = room.lastKeyframeAt;
+              }
+            }
+          }
+
           if (hasRoomViewers) {
             for (const viewer of room.viewers) {
               this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical);
@@ -510,6 +512,9 @@ export class SignalingServer {
 
         switch (msg.type) {
           case 'agent-register-device': {
+            if (msg.binaryTouch) {
+              session.supportsBinaryTouch = true;
+            }
             // Agent registers as producer for deviceId
             const deviceId = msg.deviceId;
             session.deviceId = deviceId;
@@ -774,10 +779,27 @@ export class SignalingServer {
             }
 
             room.agent = agentSession;
-            const out = Buffer.allocUnsafe(48);
-            canonicalDevIdBuf.copy(out, 0, 0, 36);
-            raw.copy(out, 36, 0, 12);
-            agentSession.ws.send(out);
+            if (agentSession.supportsBinaryTouch) {
+              const out = Buffer.allocUnsafe(48);
+              canonicalDevIdBuf.copy(out, 0, 0, 36);
+              raw.copy(out, 36, 0, 12);
+              agentSession.ws.send(out);
+            } else {
+              // Backward-compatible JSON translation for older US agents that haven't restarted yet
+              const actionName = actionByte === 0 ? 'touch_down' : (actionByte === 1 ? 'touch_up' : 'touch_move');
+              agentSession.ws.send(JSON.stringify({
+                type: 'control-input',
+                deviceId: dev ? dev.id : deviceId,
+                serial: serial || (dev ? dev.adb_serial : ''),
+                action: actionName,
+                data: {
+                  x: raw.readUInt16BE(4),
+                  y: raw.readUInt16BE(6),
+                  width: raw.readUInt16BE(8),
+                  height: raw.readUInt16BE(10),
+                },
+              }));
+            }
           }
           return;
         }

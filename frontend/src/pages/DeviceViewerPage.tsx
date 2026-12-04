@@ -1689,7 +1689,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     if (overlayRef.current) {
       cachedRectRef.current = overlayRef.current.getBoundingClientRect();
-      overlayRef.current.focus();
+      // Never call focus() on mobile touchscreens — causes viewport jump and cancels pointer capture on iOS/Android
+      if (e.pointerType !== 'touch') {
+        overlayRef.current.focus();
+      }
     }
 
     const coords = getDeviceCoords(e.clientX, e.clientY);
@@ -1732,19 +1735,22 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const dx = coords.x - pointerDownPosRef.current.x;
     const dy = coords.y - pointerDownPosRef.current.y;
     const dist = Math.hypot(dx, dy);
+    const isTouch = e.pointerType === 'touch';
 
-    // Suppress micro finger jitter (< 3px) so taps remain pure 0ms taps
+    // Mobile thumbs wobble 5-10px during a normal tap; desktop mouse jitter is <3px
     if (!isPointerDraggingRef.current) {
-      if (dist < 3) return;
+      if (dist < (isTouch ? 10 : 3)) return;
       isPointerDraggingRef.current = true;
       lastMoveSentRef.current = performance.now();
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
       return;
     }
 
+    // Adaptive move pacing: 22ms (45Hz) on mobile touch / 16ms (60Hz) on desktop prevents uplink packet flooding
+    const paceMs = isTouch ? 22 : 16;
     const now = performance.now();
     const elapsed = now - lastMoveSentRef.current;
-    if (elapsed >= 6) {
+    if (elapsed >= paceMs) {
       if (moveTimerRef.current !== null) {
         clearTimeout(moveTimerRef.current);
         moveTimerRef.current = null;
@@ -1762,7 +1768,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
             pendingMoveRef.current = null;
           }
-        }, Math.max(1, Math.ceil(6 - elapsed)));
+        }, Math.max(1, Math.ceil(paceMs - elapsed)));
       }
     }
   };
@@ -2152,8 +2158,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerCancel}
+            onContextMenu={(e) => e.preventDefault()}
             onKeyDown={handleKeyDown}
-            style={{ touchAction: 'none' }}
+            style={{ touchAction: 'none', overscrollBehavior: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
             className={`absolute inset-0 z-10 select-none outline-none ${canControl ? 'cursor-pointer' : 'cursor-default'}`}
           />
 

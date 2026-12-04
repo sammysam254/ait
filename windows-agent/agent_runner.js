@@ -1311,7 +1311,7 @@ function connectWebSocket() {
         registeredSerials.add(ser);
         const activeDevId = serialToActiveDeviceId.get(ser) || devId;
         console.log(`[StreamBridge] Registering active device producer: ${activeDevId} (${ser})`);
-        ws.send(JSON.stringify({ type: 'agent-register-device', deviceId: activeDevId, serial: ser }));
+        ws.send(JSON.stringify({ type: 'agent-register-device', deviceId: activeDevId, serial: ser, binaryTouch: true }));
 
         // Force scrcpy to produce an immediate fresh IDR keyframe
         const ctrl = controlSockets.get(ser);
