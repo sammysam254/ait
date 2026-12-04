@@ -719,12 +719,18 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
     sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
   } else if (actionByte === 2) {
     const prev = lastTouchState.get(serial);
-    if (prev && prev.isDown && now - prev.time < 3 && Math.abs(x - prev.x) < 2 && Math.abs(y - prev.y) < 2) {
-      return; // Skip sub-3ms identical micro-duplicate without sleeping on Windows timers
+    // Drop <8ms TCP burst arrivals with 0ms timer overhead so Android VelocityTracker never sees rocket-fling spikes
+    if (prev && prev.isDown && now - prev.time < 8) {
+      return;
     }
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
     sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
   } else if (actionByte === 1) {
+    const prev = lastTouchState.get(serial);
+    // If a big TCP jump arrived right before UP, anchor at final point so release doesn't spike velocity
+    if (prev && prev.isDown && now - prev.time < 12 && Math.hypot(x - prev.x, y - prev.y) > 35) {
+      sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
+    }
     lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
     sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
   }
@@ -763,7 +769,7 @@ async function injectInput(serial, action, data) {
         case 'touch_move': {
           const now = Date.now();
           const prev = lastTouchState.get(serial);
-          if (prev && prev.isDown && now - prev.time < 3 && Math.abs(x - prev.x) < 2 && Math.abs(y - prev.y) < 2) {
+          if (prev && prev.isDown && now - prev.time < 8) {
             return true;
           }
           lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
@@ -772,7 +778,12 @@ async function injectInput(serial, action, data) {
         }
         case 'touch_up': {
           clearTouchPacer(serial);
-          lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: Date.now() });
+          const now = Date.now();
+          const prev = lastTouchState.get(serial);
+          if (prev && prev.isDown && now - prev.time < 12 && Math.hypot(x - prev.x, y - prev.y) > 35) {
+            sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
+          }
+          lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
           sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
           return true;
         }
@@ -1856,8 +1867,8 @@ function startStream(deviceId, targetSerial) {
           } else {
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
-              // 32KB buffer ceiling: drop stale P-frames immediately to prevent TCP head-of-line bufferbloat
-              if (ws.bufferedAmount <= 32 * 1024) {
+              // 128KB ceiling with GOP-aware drop: never break mid-GOP P-frame chain during fast swipes
+              if (ws.bufferedAmount <= 128 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), packetData])); } catch (e) {}

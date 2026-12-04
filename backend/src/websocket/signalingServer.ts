@@ -44,6 +44,8 @@ interface ClientSession {
   controlOnly?: boolean;
   audioEnabled?: boolean;
   inFlightFrames?: number;
+  awaitingKeyframe?: boolean;
+  lastKfReqAt?: number;
   supportsBinaryTouch?: boolean;
   role?: string;
   userId?: string;
@@ -399,15 +401,37 @@ export class SignalingServer {
     return altId || null;
   }
 
-  private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean) {
+  private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean, agentSession?: ClientSession, deviceId?: string) {
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
     if (isAudio && !viewer.audioEnabled) return; // Drop 1.54 Mbps raw PCM unless this viewer opted into Audio
     if (!isAudio && viewer.webrtcActive) return; // Video is flowing directly over WebRTC UDP DataChannel
+
+    // GOP-aware H.264 protection: NEVER send orphaned P-frames after a dropped frame (eliminates visual scratches/smearing!)
+    if (!isAudio) {
+      if (isCritical) {
+        viewer.awaitingKeyframe = false;
+      } else if (viewer.awaitingKeyframe) {
+        return;
+      }
+    }
+
     const buffered = viewer.ws.bufferedAmount;
     const inFlight = viewer.inFlightFrames || 0;
-    if (isAudio && (buffered > 16 * 1024 || inFlight >= 2)) return;
-    if (!isAudio && !isCritical && (buffered > 32 * 1024 || inFlight >= 3)) return;
-    if (!isAudio && isCritical && (buffered > 256 * 1024 || inFlight >= 8)) return;
+    if (isAudio && (buffered > 32 * 1024 || inFlight >= 4)) return;
+    if (!isAudio && !isCritical && (buffered > 128 * 1024 || inFlight >= 16)) {
+      // Mark awaitingKeyframe so we never feed broken P-frames into WebCodecs/JMuxer, and request a clean IDR
+      viewer.awaitingKeyframe = true;
+      const now = Date.now();
+      if (agentSession && deviceId && agentSession.ws.readyState === WebSocket.OPEN && (!viewer.lastKfReqAt || now - viewer.lastKfReqAt > 1000)) {
+        viewer.lastKfReqAt = now;
+        try { agentSession.ws.send(JSON.stringify({ type: 'request-keyframe', deviceId })); } catch (e) {}
+      }
+      return;
+    }
+    if (!isAudio && isCritical && (buffered > 512 * 1024 || inFlight >= 24)) {
+      viewer.awaitingKeyframe = true;
+      return;
+    }
     viewer.inFlightFrames = inFlight + 1;
     viewer.ws.send(payload, () => {
       viewer.inFlightFrames = Math.max(0, (viewer.inFlightFrames || 1) - 1);
@@ -496,13 +520,13 @@ export class SignalingServer {
 
           if (hasRoomViewers) {
             for (const viewer of room.viewers) {
-              this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical);
+              this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical, session, targetDeviceId);
             }
           }
           if (hasAltViewers && altRoom) {
             for (const viewer of altRoom.viewers) {
               if (hasRoomViewers && room.viewers.has(viewer)) continue;
-              this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical);
+              this.sendMediaToViewer(viewer, videoPayload, isAudio, isCritical, session, targetDeviceId);
             }
           }
           return;
