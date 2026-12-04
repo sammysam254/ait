@@ -867,17 +867,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const lastFrameTimeRef = { current: performance.now() };
     let pingSentAt = 0;
     let hasReceivedVideo = false;
-    let firstVideoReceivedAt = 0;
+    let firstIdrDecodedAt = 0;
+    let jmuxerHasKey = false;
     let frameCount = 0;
     let lastTime = performance.now();
 
     const decodeH264Payload = (bytes: Uint8Array) => {
       const now = performance.now();
       lastFrameTimeRef.current = now;
-      if (!hasReceivedVideo) {
-        hasReceivedVideo = true;
-        firstVideoReceivedAt = now;
-      }
+      hasReceivedVideo = true;
       frameCount++;
       if (now - lastTime >= 1000) {
         const curFps = Math.round((frameCount * 1000) / (now - lastTime));
@@ -1002,11 +1000,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             timestamp: ts,
             data: chunkData,
           }));
+          if (meta.hasIdr && firstIdrDecodedAt === 0) {
+            firstIdrDecodedAt = now;
+          }
           return;
         } catch (wcErr) {
           console.warn('[WebCodecs decode fallback]', wcErr);
           destroyWebCodecs();
           webCodecsFailedRef.current = true;
+          jmuxerHasKey = false;
           initJMuxerFallback();
         }
       }
@@ -1018,16 +1020,25 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       }
 
       if (!jmuxerRef.current) {
+        jmuxerHasKey = false;
         initJMuxerFallback();
       }
 
       if (jmuxerRef.current) {
         try {
+          if (!jmuxerHasKey) {
+            if (!meta.hasSps && !meta.hasIdr) {
+              return;
+            }
+            if (meta.hasIdr) jmuxerHasKey = true;
+          }
           if (meta.hasVcl) {
             jmuxerRef.current.feed({ video: bytes, duration: 16 });
-            hasPaintedFrameRef.current = true;
           } else {
             jmuxerRef.current.feed({ video: bytes });
+          }
+          if (videoRef.current && videoRef.current.readyState >= 2 && videoRef.current.videoWidth > 0) {
+            hasPaintedFrameRef.current = true;
           }
 
           if (videoRef.current && videoRef.current.paused) {
@@ -1247,18 +1258,20 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       streamPoller = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           const now = performance.now();
-          // Automatic black-screen recovery: if frames are arriving (e.g. 60 FPS) but WebCodecs has not painted a single frame,
-          // escalate at 2.5s to software WebCodecs, and at 5.0s to JMuxer MSE so NO device can ever stay black!
-          if (hasReceivedVideo && !hasPaintedFrameRef.current && firstVideoReceivedAt > 0 && webCodecsSupportedRef.current) {
-            const blackDuration = now - firstVideoReceivedAt;
-            if (blackDuration >= 2500 && !webCodecsSwFallbackRef.current && !webCodecsFailedRef.current) {
-              console.warn('[WebCodecs] Receiving video frames with black canvas for 2.5s — switching to software WebCodecs');
+          // Automatic black-screen recovery: ONLY escalate after WebCodecs has actually been fed an IDR keyframe
+          // and still failed to paint a single frame for 2.5s (never kill WebCodecs while merely waiting for first IDR!)
+          if (firstIdrDecodedAt > 0 && !hasPaintedFrameRef.current && webCodecsSupportedRef.current) {
+            const stalledDuration = now - firstIdrDecodedAt;
+            if (stalledDuration >= 2500 && !webCodecsSwFallbackRef.current && !webCodecsFailedRef.current) {
+              console.warn('[WebCodecs] IDR decoded but canvas still black after 2.5s — retrying software WebCodecs');
               webCodecsSwFallbackRef.current = true;
+              firstIdrDecodedAt = 0;
               destroyWebCodecs(true);
-            } else if (blackDuration >= 5000 && !webCodecsFailedRef.current) {
-              console.warn('[WebCodecs] Still black after 5.0s — falling back to JMuxer MSE');
+            } else if (stalledDuration >= 2500 && webCodecsSwFallbackRef.current && !webCodecsFailedRef.current) {
+              console.warn('[WebCodecs] Software WebCodecs still black after 2.5s — falling back to JMuxer MSE');
               destroyWebCodecs();
               webCodecsFailedRef.current = true;
+              jmuxerHasKey = false;
               initJMuxerFallback();
             }
           }
