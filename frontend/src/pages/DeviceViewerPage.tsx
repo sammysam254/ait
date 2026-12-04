@@ -1138,6 +1138,29 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     return { x, y, width: deviceWidth, height: deviceHeight };
   };
 
+  const binaryTouchBufRef = useRef<ArrayBuffer>(new ArrayBuffer(12));
+  const binaryTouchViewRef = useRef<DataView | null>(null);
+
+  // Zero-JSON 12-byte binary touch fast-path: ['T','C', action(0=down,1=up,2=move), 0, x, y, w, h]
+  const sendBinaryTouch = (actionByte: 0 | 1 | 2, x: number, y: number, w?: number, h?: number) => {
+    if (!canControl || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    const deviceWidth = w || streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
+    const deviceHeight = h || streamDimensions?.height || videoRef.current?.videoHeight || device?.screen_height || 1600;
+    if (!binaryTouchViewRef.current) {
+      binaryTouchViewRef.current = new DataView(binaryTouchBufRef.current);
+    }
+    const view = binaryTouchViewRef.current;
+    view.setUint8(0, 0x54); // 'T'
+    view.setUint8(1, 0x43); // 'C'
+    view.setUint8(2, actionByte);
+    view.setUint8(3, 0);
+    view.setUint16(4, Math.max(0, Math.min(65535, Math.round(x))), false);
+    view.setUint16(6, Math.max(0, Math.min(65535, Math.round(y))), false);
+    view.setUint16(8, Math.max(1, Math.min(65535, Math.round(deviceWidth))), false);
+    view.setUint16(10, Math.max(1, Math.min(65535, Math.round(deviceHeight))), false);
+    wsRef.current.send(binaryTouchBufRef.current);
+  };
+
   const sendInput = (action: string, data: any = {}) => {
     if (!canControl || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
     const deviceWidth = streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
@@ -1438,8 +1461,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       moveTimerRef.current = null;
     }
 
-    // Send touch_down IMMEDIATELY with 0ms delay!
-    sendInput('touch_down', { x: coords.x, y: coords.y });
+    // Send touch_down IMMEDIATELY via 12-byte binary fast-path with 0ms delay!
+    sendBinaryTouch(0, coords.x, coords.y, coords.width, coords.height);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1460,20 +1483,20 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (dist < 3) return;
       isPointerDraggingRef.current = true;
       lastMoveSentRef.current = performance.now();
-      sendInput('touch_move', coords);
+      sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
       return;
     }
 
     const now = performance.now();
     const elapsed = now - lastMoveSentRef.current;
-    if (elapsed >= 8) {
+    if (elapsed >= 6) {
       if (moveTimerRef.current !== null) {
         clearTimeout(moveTimerRef.current);
         moveTimerRef.current = null;
       }
       pendingMoveRef.current = null;
       lastMoveSentRef.current = now;
-      sendInput('touch_move', coords);
+      sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
     } else {
       pendingMoveRef.current = coords;
       if (moveTimerRef.current === null) {
@@ -1481,10 +1504,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           moveTimerRef.current = null;
           if (pendingMoveRef.current && pointerDownPosRef.current) {
             lastMoveSentRef.current = performance.now();
-            sendInput('touch_move', pendingMoveRef.current);
+            sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
             pendingMoveRef.current = null;
           }
-        }, Math.max(1, Math.ceil(8 - elapsed)));
+        }, Math.max(1, Math.ceil(6 - elapsed)));
       }
     }
   };
@@ -1507,12 +1530,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const endPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
 
     if (pendingMoveRef.current) {
-      sendInput('touch_move', pendingMoveRef.current);
+      sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
       pendingMoveRef.current = null;
     }
 
     // Instant pure physical release at exact final coordinates
-    sendInput('touch_up', { x: endPos.x, y: endPos.y });
+    sendBinaryTouch(1, endPos.x, endPos.y);
 
     activePointerIdRef.current = null;
     pointerDownPosRef.current = null;
@@ -1530,7 +1553,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (pointerDownPosRef.current && canControl) {
       const coords = getDeviceCoords(e.clientX, e.clientY);
       const currentPos = coords || pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-      sendInput('touch_up', { x: currentPos.x, y: currentPos.y });
+      sendBinaryTouch(1, currentPos.x, currentPos.y);
     }
     activePointerIdRef.current = null;
     pendingMoveRef.current = null;
@@ -1551,9 +1574,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (pointerDownPosRef.current && canControl) {
         const endPos = pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
         if (pendingMoveRef.current) {
-          sendInput('touch_move', pendingMoveRef.current);
+          sendBinaryTouch(2, pendingMoveRef.current.x, pendingMoveRef.current.y);
         }
-        sendInput('touch_up', { x: endPos.x, y: endPos.y });
+        sendBinaryTouch(1, endPos.x, endPos.y);
         activePointerIdRef.current = null;
         pointerDownPosRef.current = null;
         lastKnownPosRef.current = null;

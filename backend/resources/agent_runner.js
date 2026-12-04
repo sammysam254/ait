@@ -425,7 +425,9 @@ function sendScrcpyScroll(sock, x, y, width = 720, height = 1600, hScroll = 0, v
   }
 }
 
-function sendScrcpyTouch(sock, action, x, y, width = 720, height = 1600) {
+const lastTouchPressure = new Map(); // serial -> smooth capacitive pressure for human-like touch curves
+
+function sendScrcpyTouch(sock, action, x, y, width = 720, height = 1600, serialKey = '') {
   try {
     if (!sock || sock.destroyed) return false;
     // 32-byte SC_CONTROL_MSG_TYPE_INJECT_TOUCH_EVENT (type = 2)
@@ -437,15 +439,19 @@ function sendScrcpyTouch(sock, action, x, y, width = 720, height = 1600) {
     msg.writeUInt32BE(Math.max(0, Math.min(height, Math.round(y))), 14);
     msg.writeUInt16BE(width, 18);
     msg.writeUInt16BE(height, 20);
-    // ═══ STEALTH: Realistic capacitive pressure — DOWN is heavier, MOVE is lighter, UP is always 0 ═══
-    // Fraud SDKs profile pressure curves; flat pressure is a bot fingerprint.
+    // ═══ STEALTH: Smooth capacitive pressure curve — DOWN heavier, MOVE glides smoothly, UP is 0 ═══
     let naturalPressure;
-    if (action === 1) {       // UP — capacitive sensor always reads 0 at lift
+    if (action === 1) {
       naturalPressure = 0;
-    } else if (action === 0) { // DOWN — initial contact, highest pressure (0x7800–0xA800)
-      naturalPressure = Math.floor(0x7800 + Math.random() * 0x3000);
-    } else {                   // MOVE — slightly lighter than initial contact (0x6000–0x8000)
-      naturalPressure = Math.floor(0x6000 + Math.random() * 0x2000);
+      if (serialKey) lastTouchPressure.delete(serialKey);
+    } else if (action === 0) {
+      naturalPressure = Math.floor(0x7800 + Math.random() * 0x2c00);
+      if (serialKey) lastTouchPressure.set(serialKey, naturalPressure);
+    } else {
+      const prev = (serialKey && lastTouchPressure.get(serialKey)) || 0x7400;
+      const delta = Math.floor((Math.random() - 0.5) * 0x0900);
+      naturalPressure = Math.max(0x5c00, Math.min(0x8c00, prev + delta));
+      if (serialKey) lastTouchPressure.set(serialKey, naturalPressure);
     }
     msg.writeUInt16BE(naturalPressure, 22);
     msg.writeUInt32BE(0, 24); // action_button: 0 for pure native finger touch (prevents mouse conflicts)
@@ -477,7 +483,7 @@ function sendScrcpyKeycode(sock, keycode) {
   try {
     if (!sock || sock.destroyed || keycode === undefined) return false;
     // 14-byte SC_CONTROL_MSG_TYPE_INJECT_KEYCODE (type = 0)
-    // DOWN
+    // DOWN immediately (0ms), UP after realistic human key dwell (24-46ms) so keystrokes aren't 0ms synthetic
     const down = Buffer.alloc(14);
     down.writeUInt8(0, 0);
     down.writeUInt8(0, 1); // AKEY_EVENT_ACTION_DOWN
@@ -486,14 +492,19 @@ function sendScrcpyKeycode(sock, keycode) {
     down.writeUInt32BE(0, 10);
     sock.write(down);
 
-    // UP
-    const up = Buffer.alloc(14);
-    up.writeUInt8(0, 0);
-    up.writeUInt8(1, 1); // AKEY_EVENT_ACTION_UP
-    up.writeUInt32BE(keycode, 2);
-    up.writeUInt32BE(0, 6);
-    up.writeUInt32BE(0, 10);
-    sock.write(up);
+    const keyDwellMs = 24 + Math.floor(Math.random() * 23);
+    setTimeout(() => {
+      try {
+        if (!sock || sock.destroyed) return;
+        const up = Buffer.alloc(14);
+        up.writeUInt8(0, 0);
+        up.writeUInt8(1, 1); // AKEY_EVENT_ACTION_UP
+        up.writeUInt32BE(keycode, 2);
+        up.writeUInt32BE(0, 6);
+        up.writeUInt32BE(0, 10);
+        sock.write(up);
+      } catch (e) {}
+    }, keyDwellMs);
     return true;
   } catch (e) {
     return false;
@@ -510,8 +521,8 @@ async function ensureDeviceAwake(serial) {
   awakeInitializedAt.set(serial, now);
   try {
     const batchedShellCmd =
-      'settings put global stay_on_while_plugged_in 3; ' +
-      'svc power stayon true; ' +
+      'settings put global stay_on_while_plugged_in 0; ' +
+      'svc power stayon false; ' +
       'input keyevent 224; ' +
       'wm dismiss-keyguard; ' +
       'settings put secure accessibility_enabled 0; ' +
@@ -524,6 +535,10 @@ async function ensureDeviceAwake(serial) {
       'settings put secure speak_password 0; ' +
       'settings put global development_settings_enabled 0; ' +
       'settings put global adb_notify 0; ' +
+      'settings put global adb_wifi_enabled 0; ' +
+      'settings put global verifier_verify_adb_installs 1; ' +
+      'settings put global wait_for_debugger 0; ' +
+      'settings put global debug_app null; ' +
       'settings put system pointer_location 0; ' +
       'settings put system show_touches 0; ' +
       'settings put secure mock_location 0; ' +
@@ -641,6 +656,39 @@ function flushTouchPacer(serial) {
   }
 }
 
+// Zero-delay binary touch fast-path: bypasses JSON parsing and Windows 15.6ms timer jitter completely
+function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH) {
+  const sock = controlSockets.get(serial);
+  if (!sock || sock.destroyed) return;
+  const dims = deviceDimensions.get(serial);
+  const targetW = dims ? dims.width : (clientW || 720);
+  const targetH = dims ? dims.height : (clientH || 1600);
+  const cw = clientW || targetW;
+  const ch = clientH || targetH;
+  const x = Math.max(0, Math.min(targetW, Math.round((rawX / cw) * targetW)));
+  const y = Math.max(0, Math.min(targetH, Math.round((rawY / ch) * targetH)));
+  const now = Date.now();
+
+  if (actionByte === 0) {
+    const prev = lastTouchState.get(serial);
+    if (prev && prev.isDown && now - prev.time > 1500) {
+      sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height, serial);
+    }
+    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+    sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
+  } else if (actionByte === 2) {
+    const prev = lastTouchState.get(serial);
+    if (prev && prev.isDown && now - prev.time < 3 && Math.abs(x - prev.x) < 2 && Math.abs(y - prev.y) < 2) {
+      return; // Skip sub-3ms identical micro-duplicate without sleeping on Windows timers
+    }
+    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+    sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
+  } else if (actionByte === 1) {
+    lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
+    sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
+  }
+}
+
 async function injectInput(serial, action, data) {
   try {
     if (!data) data = {};
@@ -664,73 +712,27 @@ async function injectInput(serial, action, data) {
         case 'touch_down': {
           clearTouchPacer(serial, sock);
           const prev = lastTouchState.get(serial);
-          // Only send a cleanup UP if the previous touch was genuinely orphaned (>1.5s without UP)
           if (prev && prev.isDown && (Date.now() - prev.time) > 1500) {
-            sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height);
+            sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height, serial);
           }
-          const now = Date.now();
-          touchPacers.set(serial, { lastInjectAt: now, lastX: x, lastY: y, emaSpeed: 0, timer: null, pendingMove: null, pendingUp: null, moved: false });
-          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
-          sendScrcpyTouch(sock, 0, x, y, targetW, targetH);
+          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: Date.now() });
+          sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
           return true;
         }
         case 'touch_move': {
           const now = Date.now();
-          let pacer = touchPacers.get(serial);
-          if (!pacer) {
-            pacer = { lastInjectAt: 0, lastX: x, lastY: y, emaSpeed: 0, timer: null, pendingMove: null, pendingUp: null, moved: false };
-            touchPacers.set(serial, pacer);
+          const prev = lastTouchState.get(serial);
+          if (prev && prev.isDown && now - prev.time < 3 && Math.abs(x - prev.x) < 2 && Math.abs(y - prev.y) < 2) {
+            return true;
           }
-          const elapsed = now - pacer.lastInjectAt;
-          if (!pacer.timer && elapsed >= 4) {
-            const dt = Math.max(6, elapsed);
-            const stepSpeed = (Math.hypot(x - pacer.lastX, y - pacer.lastY) * 1000) / dt;
-            pacer.emaSpeed = pacer.emaSpeed * 0.5 + stepSpeed * 0.5;
-            pacer.lastInjectAt = now;
-            pacer.lastX = x;
-            pacer.lastY = y;
-            pacer.moved = true;
-            lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
-            sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
-          } else {
-            // Coalesce bursty TCP arrivals (>=4ms) so VelocityTracker never sees 0.1ms spikes
-            pacer.pendingMove = { x, y, w: targetW, h: targetH };
-            if (!pacer.timer) {
-              const wait = Math.max(2, 4 - elapsed);
-              pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
-            }
-          }
+          lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
+          sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
           return true;
         }
         case 'touch_up': {
-          const pacer = touchPacers.get(serial);
-          if (pacer && pacer.moved) {
-            const now = Date.now();
-            const dt = Math.max(8, now - pacer.lastInjectAt);
-            const finalSpeed = (Math.hypot(x - pacer.lastX, y - pacer.lastY) * 1000) / dt;
-            pacer.emaSpeed = Math.max(pacer.emaSpeed, finalSpeed);
-
-            if (pacer.timer || pacer.pendingMove) {
-              pacer.pendingUp = { x, y, w: targetW, h: targetH };
-              if (!pacer.timer) {
-                pacer.timer = setTimeout(() => flushTouchPacer(serial), 2);
-              }
-            } else if (pacer.emaSpeed >= 2800) {
-              // Only extreme mouse flicks get a tiny natural thumb-settle (8-13ms); normal swipes lift at 0ms
-              sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
-              pacer.pendingUp = { x, y, w: targetW, h: targetH };
-              const settleMs = 8 + Math.floor(Math.random() * 6);
-              pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
-            } else {
-              clearTouchPacer(serial);
-              lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now });
-              sendScrcpyTouch(sock, 1, x, y, targetW, targetH);
-            }
-          } else {
-            clearTouchPacer(serial);
-            lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: Date.now() });
-            sendScrcpyTouch(sock, 1, x, y, targetW, targetH);
-          }
+          clearTouchPacer(serial);
+          lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: Date.now() });
+          sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
           return true;
         }
         case 'scroll':
@@ -1128,6 +1130,28 @@ function connectWebSocket() {
     ws.onmessage = async (event) => {
       lastActivityTime = Date.now();
       try {
+        if (typeof event.data !== 'string') {
+          const rawBuf = Buffer.isBuffer(event.data)
+            ? event.data
+            : (event.data instanceof ArrayBuffer
+              ? Buffer.from(event.data)
+              : (ArrayBuffer.isView(event.data) ? Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength) : null));
+          if (rawBuf && rawBuf.length === 48 && rawBuf[36] === 0x54 && rawBuf[37] === 0x43) {
+            const devId = rawBuf.subarray(0, 36).toString('ascii');
+            const targetSerial = deviceIdToSerial.get(devId) || registeredDevices.get(devId) || '';
+            if (targetSerial) {
+              handleFastBinaryTouch(
+                targetSerial,
+                rawBuf[38],
+                rawBuf.readUInt16BE(40),
+                rawBuf.readUInt16BE(42),
+                rawBuf.readUInt16BE(44),
+                rawBuf.readUInt16BE(46)
+              );
+            }
+            return;
+          }
+        }
         const text = typeof event.data === 'string' ? event.data : event.data.toString();
         const msg = JSON.parse(text);
         await handleMessage(msg);
@@ -1171,6 +1195,7 @@ async function handleMessage(msg) {
           try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), cached])); } catch (e) {}
         }
         safeRequestKeyframe(targetSerial);
+        wakePhone(targetSerial);
         startStream(deviceId, targetSerial);
         activeStreams.get(targetSerial)?.ensureAudio?.();
       }

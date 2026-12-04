@@ -697,8 +697,47 @@ export class SignalingServer {
       activeAgent.ws.send(JSON.stringify({ type: 'start-stream', deviceId: dev ? dev.id : deviceId, serial }));
     }
 
-    session.ws.on('message', (data: string) => {
+    const canonicalDevIdBuf = Buffer.from((dev ? dev.id : deviceId).padEnd(36, ' ').slice(0, 36), 'ascii');
+
+    session.ws.on('message', (data: Buffer | string, isBinary: boolean) => {
       try {
+        // Ultra-fast 0-JSON binary touch relay: [0x54, 0x43, action(0/1/2), flags, x(u16), y(u16), w(u16), h(u16)]
+        if (isBinary) {
+          if (!session.canControl) return;
+          const raw = Buffer.isBuffer(data) ? data : Buffer.from(data as any);
+          if (raw.length === 12 && raw[0] === 0x54 && raw[1] === 0x43) {
+            const agentSession = this.findAgentForRoom(room, targetOrgId, dev?.agent_id);
+            if (!agentSession || agentSession.ws.readyState !== WebSocket.OPEN) return;
+
+            const actionByte = raw[2]; // 0=DOWN, 1=UP, 2=MOVE
+            const nowMs = Date.now();
+            if (actionByte === 0) {
+              room.activeController = { session, expiresAt: nowMs + 2500 };
+            } else if (actionByte === 2 || actionByte === 1) {
+              if (
+                room.activeController &&
+                room.activeController.session !== session &&
+                room.activeController.session.ws.readyState === WebSocket.OPEN &&
+                nowMs < room.activeController.expiresAt
+              ) {
+                return;
+              }
+              if (actionByte === 2 && room.activeController?.session === session) {
+                room.activeController.expiresAt = nowMs + 2500;
+              } else if (actionByte === 1 && room.activeController?.session === session) {
+                room.activeController = undefined;
+              }
+            }
+
+            room.agent = agentSession;
+            const out = Buffer.allocUnsafe(48);
+            canonicalDevIdBuf.copy(out, 0, 0, 36);
+            raw.copy(out, 36, 0, 12);
+            agentSession.ws.send(out);
+          }
+          return;
+        }
+
         const msg = JSON.parse(data.toString());
         const agentSession = this.findAgentForRoom(room, targetOrgId, dev?.agent_id);
 
