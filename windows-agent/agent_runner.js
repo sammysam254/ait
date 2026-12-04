@@ -75,6 +75,46 @@ if (!WsClient) {
   WsClient = globalThis.WebSocket;
 }
 
+// Optional native C++ WebRTC UDP P2P engine (node-datachannel / libdatachannel)
+let ndc = null;
+let ndcInstallAttempted = false;
+function loadWebRtcEngine(baseDir) {
+  if (ndc) return ndc;
+  const candidateNdcPaths = [
+    'node-datachannel',
+    path.join(__dirname, 'node_modules', 'node-datachannel'),
+    path.join(process.cwd(), 'node_modules', 'node-datachannel'),
+    baseDir ? path.join(baseDir, 'node_modules', 'node-datachannel') : null,
+  ].filter(Boolean);
+  for (const p of candidateNdcPaths) {
+    try {
+      const mod = require(p);
+      if (mod && mod.PeerConnection) {
+        ndc = mod;
+        try { ndc.initLogger('Warning'); } catch (e) {}
+        console.log('[WebRTC] ⚡ Native C++ UDP P2P transport ready (node-datachannel)');
+        return ndc;
+      }
+    } catch (e) {}
+  }
+  if (!ndcInstallAttempted && baseDir) {
+    ndcInstallAttempted = true;
+    console.log('[WebRTC] Installing node-datachannel in background for direct UDP P2P...');
+    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    const inst = spawn(npmBin, ['install', '--no-save', '--no-audit', '--no-fund', '--silent', 'node-datachannel'], {
+      cwd: baseDir,
+      windowsHide: true,
+      stdio: 'ignore',
+    });
+    inst.on('exit', (code) => {
+      if (code === 0) {
+        loadWebRtcEngine(baseDir);
+      }
+    });
+  }
+  return null;
+}
+
 console.log('===============================================================================');
 console.log('       📱 VERTEX SAAS CLOUD DEVICE MANAGEMENT - HOST STREAMING ENGINE        ');
 console.log('===============================================================================');
@@ -97,6 +137,7 @@ for (const d of candidateDirs) {
 }
 
 console.log('[Agent] Working directory   :', agentDir);
+loadWebRtcEngine(agentDir);
 
 // Read config & credentials
 function loadConfig() {
@@ -930,6 +971,162 @@ let cachedKeyframeTs = new Map();  // serial -> timestamp (prevents replaying st
 const streamingToCloud = new Set(); // serials with >= 1 active viewer (0 viewers = 0 cloud bandwidth)
 const audioEnabledSerials = new Set(); // serials with explicit viewer audio opt-in (saves 1.54 Mbps PCM!)
 const deviceQuality = new Map();       // serial -> 'low' | 'medium' | 'high' (default 'medium')
+const webrtcPeers = new Map();         // viewerId -> { pc, videoDc, ctrlDc, serial, deviceId, videoOpen, ctrlOpen, seq }
+const wsVideoPausedSerials = new Set(); // serials where all viewers are on WebRTC UDP (skip duplicate WS video upload)
+
+const PONG_BUF = Buffer.from([0x50, 0x4f, 0x4e, 0x47]); // 'PONG'
+const WEBRTC_MAX_CHUNK = 56 * 1024;
+const WEBRTC_ICE_SERVERS = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478',
+];
+
+function closeWebRtcPeer(viewerId) {
+  const peer = webrtcPeers.get(viewerId);
+  if (!peer) return;
+  webrtcPeers.delete(viewerId);
+  try { peer.videoDc?.close(); } catch (e) {}
+  try { peer.ctrlDc?.close(); } catch (e) {}
+  try { peer.pc?.close(); } catch (e) {}
+}
+
+function closeWebRtcPeersForSerial(serial) {
+  for (const [vid, peer] of webrtcPeers.entries()) {
+    if (peer.serial === serial) closeWebRtcPeer(vid);
+  }
+}
+
+function handleWebRtcOffer(msg) {
+  const rtc = loadWebRtcEngine(agentDir);
+  if (!rtc) return;
+  const { viewerId, deviceId, serial, sdp } = msg;
+  const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
+  if (!viewerId || !targetSerial || !sdp) return;
+
+  closeWebRtcPeer(viewerId);
+
+  try {
+    const pc = new rtc.PeerConnection(viewerId, { iceServers: WEBRTC_ICE_SERVERS });
+    const peer = { pc, videoDc: null, ctrlDc: null, serial: targetSerial, deviceId, videoOpen: false, ctrlOpen: false, seq: 0 };
+    webrtcPeers.set(viewerId, peer);
+
+    pc.onLocalDescription((localSdp, type) => {
+      if (ws && ws.readyState === 1) {
+        try {
+          ws.send(JSON.stringify({ type: 'webrtc-answer', viewerId, deviceId, serial: targetSerial, sdp: localSdp, sdpType: type }));
+        } catch (e) {}
+      }
+    });
+
+    pc.onLocalCandidate((candidate, mid) => {
+      if (ws && ws.readyState === 1) {
+        try {
+          ws.send(JSON.stringify({ type: 'ice-candidate', viewerId, deviceId, serial: targetSerial, candidate, sdpMid: mid }));
+        } catch (e) {}
+      }
+    });
+
+    pc.onStateChange((state) => {
+      if (state === 'failed' || state === 'closed') {
+        closeWebRtcPeer(viewerId);
+      }
+    });
+
+    pc.onDataChannel((dc) => {
+      const label = dc.getLabel();
+      if (label === 'video') {
+        peer.videoDc = dc;
+        dc.onOpen(() => {
+          peer.videoOpen = true;
+          console.log(`[WebRTC] 🚀 Direct UDP video channel OPEN for ${targetSerial} (viewer ${viewerId})`);
+          safeRequestKeyframe(targetSerial);
+        });
+        dc.onClosed(() => { peer.videoOpen = false; });
+        dc.onError(() => { peer.videoOpen = false; });
+      } else if (label === 'ctrl') {
+        peer.ctrlDc = dc;
+        dc.onOpen(() => {
+          peer.ctrlOpen = true;
+          console.log(`[WebRTC] 🎮 Direct UDP touch channel OPEN for ${targetSerial} (viewer ${viewerId})`);
+        });
+        dc.onClosed(() => { peer.ctrlOpen = false; });
+        dc.onError(() => { peer.ctrlOpen = false; });
+        dc.onMessage((data) => {
+          try {
+            if (typeof data === 'string') {
+              const parsed = JSON.parse(data);
+              if (parsed.type === 'request-keyframe') {
+                safeRequestKeyframe(targetSerial);
+              } else if (parsed.type === 'control-input') {
+                injectInput(targetSerial, parsed.action, parsed.data);
+              }
+              return;
+            }
+            const raw = Buffer.isBuffer(data) ? data : Buffer.from(data);
+            if (raw.length === 12 && raw[0] === 0x54 && raw[1] === 0x43) {
+              handleFastBinaryTouch(
+                targetSerial,
+                raw[2],
+                raw.readUInt16BE(4),
+                raw.readUInt16BE(6),
+                raw.readUInt16BE(8),
+                raw.readUInt16BE(10)
+              );
+            } else if (raw.length === 4 && raw[0] === 0x50 && raw[1] === 0x49 && raw[2] === 0x4e && raw[3] === 0x47) {
+              if (dc.isOpen()) dc.sendMessageBinary(PONG_BUF);
+            }
+          } catch (e) {}
+        });
+      }
+    });
+
+    pc.setRemoteDescription(sdp, 'offer');
+  } catch (err) {
+    console.warn(`[WebRTC] Offer failed for ${targetSerial}:`, err.message);
+    closeWebRtcPeer(viewerId);
+  }
+}
+
+function sendVideoToWebRtcPeers(serial, payload, isKeyframe) {
+  let sentAny = false;
+  for (const peer of webrtcPeers.values()) {
+    if (peer.serial !== serial || !peer.videoOpen || !peer.videoDc) continue;
+    try {
+      if (!peer.videoDc.isOpen()) continue;
+      const buffered = peer.videoDc.bufferedAmount();
+      if (!isKeyframe && buffered > 32 * 1024) continue;
+      if (isKeyframe && buffered > 192 * 1024) continue;
+
+      peer.seq = (peer.seq + 1) & 0xffff;
+      const totalChunks = Math.max(1, Math.ceil(payload.length / WEBRTC_MAX_CHUNK));
+      if (totalChunks === 1) {
+        const pkt = Buffer.allocUnsafe(6 + payload.length);
+        pkt[0] = 0x56; // 'V'
+        pkt[1] = 0x46; // 'F'
+        pkt[2] = 1;
+        pkt[3] = 0;
+        pkt.writeUInt16BE(peer.seq, 4);
+        payload.copy(pkt, 6);
+        peer.videoDc.sendMessageBinary(pkt);
+      } else {
+        for (let idx = 0; idx < totalChunks; idx++) {
+          const slice = payload.subarray(idx * WEBRTC_MAX_CHUNK, (idx + 1) * WEBRTC_MAX_CHUNK);
+          const pkt = Buffer.allocUnsafe(6 + slice.length);
+          pkt[0] = 0x56;
+          pkt[1] = 0x46;
+          pkt[2] = totalChunks;
+          pkt[3] = idx;
+          pkt.writeUInt16BE(peer.seq, 4);
+          slice.copy(pkt, 6);
+          peer.videoDc.sendMessageBinary(pkt);
+        }
+      }
+      sentAny = true;
+    } catch (e) {}
+  }
+  return sentAny;
+}
 
 function getQualityProfile(serial) {
   const q = deviceQuality.get(serial) || 'medium';
@@ -1268,6 +1465,8 @@ async function handleMessage(msg) {
       if (targetSerial) {
         streamingToCloud.delete(targetSerial);
         audioEnabledSerials.delete(targetSerial);
+        wsVideoPausedSerials.delete(targetSerial);
+        closeWebRtcPeersForSerial(targetSerial);
         cachedKeyframes.delete(targetSerial);
         cachedKeyframeTs.delete(targetSerial);
         if (deviceId) {
@@ -1276,6 +1475,39 @@ async function handleMessage(msg) {
         }
         activeStreams.get(targetSerial)?.stopAudio?.();
         console.log(`[StreamBridge] ⏸️ 0 viewers — paused cloud upload & audio (video/control warm) for: ${targetSerial}`);
+      }
+      break;
+    }
+
+    case 'webrtc-offer': {
+      handleWebRtcOffer(msg);
+      break;
+    }
+
+    case 'ice-candidate': {
+      const peer = msg.viewerId ? webrtcPeers.get(msg.viewerId) : null;
+      if (peer && peer.pc && msg.candidate) {
+        try {
+          peer.pc.addRemoteCandidate(msg.candidate, msg.sdpMid || '0');
+        } catch (e) {}
+      }
+      break;
+    }
+
+    case 'webrtc-close': {
+      if (msg.viewerId) closeWebRtcPeer(msg.viewerId);
+      break;
+    }
+
+    case 'ws-video-mode': {
+      const { deviceId, serial, wsVideoNeeded } = msg;
+      const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
+      if (targetSerial) {
+        if (wsVideoNeeded) {
+          wsVideoPausedSerials.delete(targetSerial);
+        } else {
+          wsVideoPausedSerials.add(targetSerial);
+        }
       }
       break;
     }
@@ -1613,15 +1845,17 @@ function startStream(deviceId, targetSerial) {
               cachedKeyframes.set(deviceId, fullKeyframe);
               cachedKeyframeTs.set(deviceId, kfTs);
             }
-            if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
+            const sentUdp = sendVideoToWebRtcPeers(serial, fullKeyframe, true);
+            if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
               const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
               if (targetDevId) {
                 try { ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), fullKeyframe])); } catch (e) {}
               }
             }
-            framesSent++;
+            if (sentUdp || streamingToCloud.has(serial)) framesSent++;
           } else {
-            if (streamingToCloud.has(serial) && ws && ws.readyState === 1) {
+            const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
+            if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
               // 32KB buffer ceiling: drop stale P-frames immediately to prevent TCP head-of-line bufferbloat
               if (ws.bufferedAmount <= 32 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
@@ -1630,6 +1864,8 @@ function startStream(deviceId, targetSerial) {
                 }
                 framesSent++;
               }
+            } else if (sentUdp) {
+              framesSent++;
             }
           }
 

@@ -38,6 +38,9 @@ function isH264ConfigOrKeyframe(buf: Buffer): { isConfig: boolean; isCritical: b
 interface ClientSession {
   ws: WebSocket;
   type: 'agent' | 'viewer';
+  viewerId?: string;
+  webrtcActive?: boolean;
+  controlOnly?: boolean;
   role?: string;
   userId?: string;
   agentId?: string;
@@ -159,6 +162,7 @@ export class SignalingServer {
       const url = new URL(req.url || '', `http://${req.headers.host}`);
       const token = url.searchParams.get('token');
       const requestedDeviceId = url.searchParams.get('deviceId');
+      const isControlOnly = url.searchParams.get('channel') === 'ctrl';
 
       if (!token) {
         ws.send(JSON.stringify({ type: 'error', message: 'Authentication required: missing token parameter.' }));
@@ -229,6 +233,7 @@ export class SignalingServer {
           session = {
             ws,
             type: 'viewer',
+            controlOnly: isControlOnly,
             role: 'share_viewer',
             organizationId: decoded.organizationId,
             deviceId: decoded.deviceId,
@@ -294,6 +299,7 @@ export class SignalingServer {
           session = {
             ws,
             type: 'viewer',
+            controlOnly: isControlOnly,
             role: profile.system_role,
             userId: profile.id,
             organizationId,
@@ -303,7 +309,7 @@ export class SignalingServer {
           };
 
           this.handleViewerConnection(session, targetDeviceId);
-          if (requestedDeviceId !== targetDeviceId) {
+          if (!isControlOnly && requestedDeviceId !== targetDeviceId) {
             this.getRoom(requestedDeviceId).viewers.add(session);
           }
         }
@@ -391,6 +397,7 @@ export class SignalingServer {
 
   private sendMediaToViewer(viewer: ClientSession, payload: Buffer, isAudio: boolean, isCritical: boolean) {
     if (viewer.ws.readyState !== WebSocket.OPEN) return;
+    if (!isAudio && viewer.webrtcActive) return; // Video is flowing directly over WebRTC UDP DataChannel
     const buffered = viewer.ws.bufferedAmount;
     if (isAudio && buffered > 16 * 1024) return;
     if (!isAudio && !isCritical && buffered > 32 * 1024) return;
@@ -524,9 +531,20 @@ export class SignalingServer {
             const devId = msg.deviceId || session.deviceId;
             if (devId) {
               const room = this.getRoom(devId);
-              for (const viewer of room.viewers) {
+              const altId = this.resolveAltDeviceId(devId, room);
+              const altRoom = altId ? this.getRoom(altId) : null;
+              const targetViewerId = msg.viewerId;
+              const outStr = JSON.stringify(msg);
+              const sendToViewer = (viewer: ClientSession) => {
+                if (targetViewerId && viewer.viewerId !== targetViewerId) return;
                 if (viewer.ws.readyState === WebSocket.OPEN) {
-                  viewer.ws.send(JSON.stringify(msg));
+                  viewer.ws.send(outStr);
+                }
+              };
+              for (const viewer of room.viewers) sendToViewer(viewer);
+              if (altRoom) {
+                for (const viewer of altRoom.viewers) {
+                  if (!room.viewers.has(viewer)) sendToViewer(viewer);
                 }
               }
             }
@@ -626,16 +644,17 @@ export class SignalingServer {
 
   private handleViewerConnection(session: ClientSession, deviceId: string) {
     const room = this.getRoom(deviceId);
-    room.viewers.add(session);
-
     const dev = inMemoryDb.devices.get(deviceId) || Array.from(inMemoryDb.devices.values()).find(d => d.adb_serial === deviceId);
-    if (dev) {
-      if (dev.id !== deviceId) this.getRoom(dev.id).viewers.add(session);
-      if (dev.adb_serial && dev.adb_serial !== deviceId) this.getRoom(dev.adb_serial).viewers.add(session);
-      
-      // SECURITY: Enable stealth mode when viewer connects with control permissions
-      if (session.canControl) {
-        SecurityService.enableStealthMode(dev.id);
+    if (!session.controlOnly) {
+      room.viewers.add(session);
+      if (dev) {
+        if (dev.id !== deviceId) this.getRoom(dev.id).viewers.add(session);
+        if (dev.adb_serial && dev.adb_serial !== deviceId) this.getRoom(dev.adb_serial).viewers.add(session);
+
+        // SECURITY: Enable stealth mode when viewer connects with control permissions
+        if (session.canControl) {
+          SecurityService.enableStealthMode(dev.id);
+        }
       }
     }
     const serial = dev ? dev.adb_serial : '';
@@ -678,25 +697,30 @@ export class SignalingServer {
       }));
     }
 
-    // Send fresh cached keyframe (within 3s) first so viewer displays instantly without flashing old screens
-    const serialRoom = dev && dev.adb_serial ? this.getRoom(dev.adb_serial) : null;
-    const idRoom = dev && dev.id ? this.getRoom(dev.id) : null;
-    const nowInit = Date.now();
-    const roomKf = room.lastKeyframe && room.lastKeyframeAt && nowInit - room.lastKeyframeAt < 3000 ? room.lastKeyframe : undefined;
-    const serialKf = serialRoom?.lastKeyframe && serialRoom.lastKeyframeAt && nowInit - serialRoom.lastKeyframeAt < 3000 ? serialRoom.lastKeyframe : undefined;
-    const idKf = idRoom?.lastKeyframe && idRoom.lastKeyframeAt && nowInit - idRoom.lastKeyframeAt < 3000 ? idRoom.lastKeyframe : undefined;
-    const cachedKeyframe = roomKf || serialKf || idKf;
-    const initialFrame = cachedKeyframe;
-    if (initialFrame && session.ws.readyState === WebSocket.OPEN) {
-      session.ws.send(initialFrame);
+    // Skip video keyframe & start-stream on dedicated control-only TCP socket (0 video bytes on this pipe!)
+    if (!session.controlOnly) {
+      // Send fresh cached keyframe (within 3s) first so viewer displays instantly without flashing old screens
+      const serialRoom = dev && dev.adb_serial ? this.getRoom(dev.adb_serial) : null;
+      const idRoom = dev && dev.id ? this.getRoom(dev.id) : null;
+      const nowInit = Date.now();
+      const roomKf = room.lastKeyframe && room.lastKeyframeAt && nowInit - room.lastKeyframeAt < 3000 ? room.lastKeyframe : undefined;
+      const serialKf = serialRoom?.lastKeyframe && serialRoom.lastKeyframeAt && nowInit - serialRoom.lastKeyframeAt < 3000 ? serialRoom.lastKeyframe : undefined;
+      const idKf = idRoom?.lastKeyframe && idRoom.lastKeyframeAt && nowInit - idRoom.lastKeyframeAt < 3000 ? idRoom.lastKeyframe : undefined;
+      const cachedKeyframe = roomKf || serialKf || idKf;
+      const initialFrame = cachedKeyframe;
+      if (initialFrame && session.ws.readyState === WebSocket.OPEN) {
+        session.ws.send(initialFrame);
+      }
+
+      // Always request stream from available agent
+      if (activeAgent) {
+        room.agent = activeAgent;
+        activeAgent.ws.send(JSON.stringify({ type: 'start-stream', deviceId: dev ? dev.id : deviceId, serial }));
+      }
     }
 
-    // Always request stream from available agent
-    if (activeAgent) {
-      room.agent = activeAgent;
-      activeAgent.ws.send(JSON.stringify({ type: 'start-stream', deviceId: dev ? dev.id : deviceId, serial }));
-    }
-
+    session.viewerId = Math.random().toString(36).slice(2, 10);
+    session.webrtcActive = false;
     const canonicalDevIdBuf = Buffer.from((dev ? dev.id : deviceId).padEnd(36, ' ').slice(0, 36), 'ascii');
 
     session.ws.on('message', (data: Buffer | string, isBinary: boolean) => {
@@ -862,9 +886,39 @@ export class SignalingServer {
           case 'webrtc-offer':
           case 'webrtc-answer':
           case 'ice-candidate': {
-            // Forward viewer signaling to the agent
-            if (agentSession) {
-              agentSession.ws.send(JSON.stringify(msg));
+            // Forward viewer WebRTC UDP signaling to the agent with viewerId + canonical deviceId/serial
+            if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
+              room.agent = agentSession;
+              agentSession.ws.send(JSON.stringify({
+                ...msg,
+                viewerId: session.viewerId,
+                deviceId: dev ? dev.id : deviceId,
+                serial: serial || (dev ? dev.adb_serial : ''),
+              }));
+            }
+            break;
+          }
+
+          case 'webrtc-state': {
+            session.webrtcActive = !!msg.active;
+            const altId = dev ? (dev.id === deviceId ? dev.adb_serial : dev.id) : null;
+            const altRoom = altId ? this.deviceRooms.get(altId) : null;
+            let wsVideoViewers = 0;
+            for (const v of room.viewers) {
+              if (!v.webrtcActive) wsVideoViewers++;
+            }
+            if (altRoom) {
+              for (const v of altRoom.viewers) {
+                if (!room.viewers.has(v) && !v.webrtcActive) wsVideoViewers++;
+              }
+            }
+            if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
+              agentSession.ws.send(JSON.stringify({
+                type: 'ws-video-mode',
+                deviceId: dev ? dev.id : deviceId,
+                serial: serial || (dev ? dev.adb_serial : ''),
+                wsVideoNeeded: wsVideoViewers > 0,
+              }));
             }
             break;
           }
@@ -895,6 +949,12 @@ export class SignalingServer {
     });
 
     session.ws.on('close', () => {
+      if (session.controlOnly) {
+        if (room.activeController?.session === session) {
+          room.activeController = undefined;
+        }
+        return;
+      }
       // SECURITY: Do not log viewer disconnections
       // console.log(`[SignalingServer] Viewer left device ${deviceId}`);
       room.viewers.delete(session);
@@ -904,6 +964,16 @@ export class SignalingServer {
       const altId = dev ? (dev.id === deviceId ? dev.adb_serial : dev.id) : null;
       const altRoom = altId ? this.deviceRooms.get(altId) : null;
       if (altRoom) altRoom.viewers.delete(session);
+
+      // Clean up this viewer's WebRTC UDP peer on the agent immediately
+      if (session.viewerId && room.agent && room.agent.ws.readyState === WebSocket.OPEN) {
+        room.agent.ws.send(JSON.stringify({
+          type: 'webrtc-close',
+          viewerId: session.viewerId,
+          deviceId: dev ? dev.id : deviceId,
+          serial: serial || (dev ? dev.adb_serial : ''),
+        }));
+      }
 
       const totalRemainingViewers = room.viewers.size + (altRoom ? altRoom.viewers.size : 0);
       if (totalRemainingViewers === 0) {

@@ -312,11 +312,11 @@ if %errorLevel% neq 0 (
     cmd /k
 )
 
-REM Install lightweight ws library once for true TCP_NODELAY zero-lag WebSocket transport
-if not exist "%VERTEX_DIR%\\node_modules\\ws\\package.json" (
-    echo [*] Enabling low-latency WebSocket transport...
+REM Install lightweight ws and node-datachannel libraries once for TCP_NODELAY + WebRTC UDP P2P transport
+if not exist "%VERTEX_DIR%\\node_modules\\node-datachannel\\package.json" (
+    echo [*] Enabling low-latency WebSocket + WebRTC UDP P2P transport...
     pushd "%VERTEX_DIR%"
-    call npm install --no-save --no-audit --no-fund --silent ws >nul 2>&1
+    call npm install --no-save --no-audit --no-fund --silent ws node-datachannel >nul 2>&1
     popd
 )
 

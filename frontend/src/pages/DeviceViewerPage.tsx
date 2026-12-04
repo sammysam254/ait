@@ -230,6 +230,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('medium');
   const [isMuted, setIsMuted] = useState(true);
+  const [transportMode, setTransportMode] = useState<'udp' | 'ws'>('ws');
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
   const [showKeyboardInput, setShowKeyboardInput] = useState(false);
@@ -268,6 +269,13 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const webCodecsFailedRef = useRef<boolean>(false);
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const ctrlWsRef = useRef<WebSocket | null>(null);
+  const rtcPcRef = useRef<RTCPeerConnection | null>(null);
+  const rtcVideoDcRef = useRef<RTCDataChannel | null>(null);
+  const rtcCtrlDcRef = useRef<RTCDataChannel | null>(null);
+  const rtcPingTimerRef = useRef<any>(null);
+  const rtcPingSentAtRef = useRef<number>(0);
+  const webrtcActiveRef = useRef<boolean>(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const workletRef = useRef<AudioWorkletNode | null>(null);
@@ -567,6 +575,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         } catch (e) { }
         wsRef.current = null;
       }
+      if (ctrlWsRef.current) {
+        try {
+          ctrlWsRef.current.onclose = null;
+          ctrlWsRef.current.onerror = null;
+          ctrlWsRef.current.close();
+        } catch (e) { }
+        ctrlWsRef.current = null;
+      }
+      destroyWebRtc();
       if (jmuxerRef.current) {
         try { jmuxerRef.current.destroy(); } catch (e) { }
         jmuxerRef.current = null;
@@ -699,6 +716,27 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
+  const destroyWebRtc = () => {
+    if (rtcPingTimerRef.current) {
+      clearInterval(rtcPingTimerRef.current);
+      rtcPingTimerRef.current = null;
+    }
+    webrtcActiveRef.current = false;
+    setTransportMode('ws');
+    if (rtcVideoDcRef.current) {
+      try { rtcVideoDcRef.current.close(); } catch (e) { }
+      rtcVideoDcRef.current = null;
+    }
+    if (rtcCtrlDcRef.current) {
+      try { rtcCtrlDcRef.current.close(); } catch (e) { }
+      rtcCtrlDcRef.current = null;
+    }
+    if (rtcPcRef.current) {
+      try { rtcPcRef.current.close(); } catch (e) { }
+      rtcPcRef.current = null;
+    }
+  };
+
   const connectStream = (serverWsUrl?: string, serverToken?: string) => {
     if (reconnectTimerRef.current) {
       clearTimeout(reconnectTimerRef.current);
@@ -713,6 +751,15 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       } catch (e) { }
       wsRef.current = null;
     }
+    if (ctrlWsRef.current) {
+      try {
+        ctrlWsRef.current.onclose = null;
+        ctrlWsRef.current.onerror = null;
+        ctrlWsRef.current.close();
+      } catch (e) { }
+      ctrlWsRef.current = null;
+    }
+    destroyWebRtc();
 
     const currentDeviceId = activeDeviceIdRef.current || id || shareDeviceId;
     const token = serverToken || (isPublicShare ? shareSessionToken : localStorage.getItem('vtx_token'));
@@ -737,9 +784,356 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     wsRef.current = ws;
     ws.binaryType = 'arraybuffer';
 
+    // Dedicated Control-Only WebSocket (0 video bytes on this TCP socket so video keyframes NEVER block touches!)
+    try {
+      const ctrlUrl = `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}channel=ctrl`;
+      const ctrlWs = new WebSocket(ctrlUrl);
+      ctrlWs.binaryType = 'arraybuffer';
+      ctrlWsRef.current = ctrlWs;
+      ctrlWs.onerror = () => { };
+      ctrlWs.onclose = () => {
+        if (ctrlWsRef.current === ctrlWs) ctrlWsRef.current = null;
+      };
+    } catch (e) { }
+
     let pingTimer: any = null;
     let streamPoller: any = null;
     let wsOpened = false;
+
+    const lastFrameTimeRef = { current: performance.now() };
+    let pingSentAt = 0;
+    let hasReceivedVideo = false;
+    let frameCount = 0;
+    let lastTime = performance.now();
+
+    const decodeH264Payload = (bytes: Uint8Array) => {
+      lastFrameTimeRef.current = performance.now();
+      hasReceivedVideo = true;
+      frameCount++;
+      const now = performance.now();
+      if (now - lastTime >= 1000) {
+        setFps(Math.round((frameCount * 1000) / (now - lastTime)));
+        frameCount = 0;
+        lastTime = now;
+      }
+
+      // Auto-detect dynamic H.264 SPS resolution changes (e.g. rotation between portrait and landscape)
+      const meta = parseH264PacketMeta(bytes);
+      const spsDims = meta.hasSps ? parseH264SPS(bytes) : null;
+      if (spsDims && spsDims.width > 0 && spsDims.height > 0) {
+        const cur = activeStreamDimsRef.current;
+        if (!cur || cur.width !== spsDims.width || cur.height !== spsDims.height) {
+          const hadPreviousStream = !!cur;
+          activeStreamDimsRef.current = spsDims;
+          setStreamDimensions(spsDims);
+
+          if (hadPreviousStream && webCodecsDecoderRef.current) {
+            destroyWebCodecs();
+          } else if (hadPreviousStream && jmuxerRef.current) {
+            try {
+              if (typeof jmuxerRef.current.reset === 'function') {
+                jmuxerRef.current.reset();
+              } else if (typeof jmuxerRef.current.clearBuffer === 'function') {
+                jmuxerRef.current.clearBuffer();
+              }
+            } catch (err) { }
+          }
+        }
+      }
+
+      // PRIMARY PATH: Zero-buffer Hardware WebCodecs VideoDecoder (~3-8ms glass-to-glass latency)
+      if (webCodecsSupportedRef.current && !webCodecsFailedRef.current) {
+        try {
+          if (!meta.hasVcl) {
+            if (meta.hasSps) {
+              webCodecsConfigBufRef.current = bytes.slice();
+              if (meta.spsCodec) webCodecsCodecRef.current = meta.spsCodec;
+            }
+            return;
+          }
+
+          let chunkData = bytes;
+          if (meta.hasIdr && webCodecsConfigBufRef.current && !meta.hasSps) {
+            const merged = new Uint8Array(webCodecsConfigBufRef.current.length + bytes.length);
+            merged.set(webCodecsConfigBufRef.current, 0);
+            merged.set(bytes, webCodecsConfigBufRef.current.length);
+            chunkData = merged;
+            webCodecsConfigBufRef.current = null;
+          } else if (meta.hasIdr && meta.hasSps) {
+            webCodecsConfigBufRef.current = null;
+          }
+
+          const targetCodec = meta.spsCodec || webCodecsCodecRef.current || 'avc1.42001f';
+          const needsConfigure =
+            !webCodecsDecoderRef.current ||
+            webCodecsDecoderRef.current.state === 'closed' ||
+            (meta.spsCodec && webCodecsCodecRef.current && meta.spsCodec !== webCodecsCodecRef.current);
+
+          if (needsConfigure) {
+            if (!meta.hasIdr) return;
+            destroyWebCodecs();
+            const VideoDecoderCtor = (window as any).VideoDecoder;
+            const decoder = new VideoDecoderCtor({
+              output: (frame: any) => renderWebCodecsFrame(frame),
+              error: (err: any) => {
+                console.warn('[WebCodecs] Falling back to JMuxer:', err);
+                destroyWebCodecs();
+                webCodecsFailedRef.current = true;
+                initJMuxerFallback();
+                if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                  const devId = activeDeviceIdRef.current || id;
+                  try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: devId })); } catch (e) { }
+                }
+              },
+            });
+            decoder.configure({
+              codec: targetCodec,
+              hardwareAcceleration: 'prefer-hardware',
+              optimizeForLatency: true,
+            });
+            webCodecsDecoderRef.current = decoder;
+            webCodecsCodecRef.current = targetCodec;
+            webCodecsHasKeyRef.current = false;
+          }
+
+          const decoder = webCodecsDecoderRef.current;
+          if (!decoder || decoder.state !== 'configured') return;
+
+          if (!webCodecsHasKeyRef.current) {
+            if (!meta.hasIdr) return;
+            webCodecsHasKeyRef.current = true;
+          }
+
+          if (decoder.decodeQueueSize > 8 && !meta.hasIdr) {
+            webCodecsHasKeyRef.current = false;
+            if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+              const devId = activeDeviceIdRef.current || id;
+              try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: devId })); } catch (e) { }
+            }
+            return;
+          }
+
+          const ts = Math.max(webCodecsTsRef.current + 1, Math.round(performance.now() * 1000));
+          webCodecsTsRef.current = ts;
+          const EncodedVideoChunkCtor = (window as any).EncodedVideoChunk;
+          decoder.decode(new EncodedVideoChunkCtor({
+            type: meta.hasIdr ? 'key' : 'delta',
+            timestamp: ts,
+            data: chunkData,
+          }));
+          return;
+        } catch (wcErr) {
+          console.warn('[WebCodecs decode fallback]', wcErr);
+          destroyWebCodecs();
+          webCodecsFailedRef.current = true;
+          initJMuxerFallback();
+        }
+      }
+
+      // FALLBACK PATH: Hardware H.264 stream via JMuxer MSE (browsers without WebCodecs)
+      if (videoRef.current) {
+        videoRef.current.className = 'w-full h-full object-fill pointer-events-none select-none';
+        if (canvasRef.current) canvasRef.current.className = 'hidden';
+      }
+
+      if (!jmuxerRef.current) {
+        initJMuxerFallback();
+      }
+
+      if (jmuxerRef.current) {
+        try {
+          if (meta.hasVcl) {
+            jmuxerRef.current.feed({ video: bytes, duration: 16 });
+          } else {
+            jmuxerRef.current.feed({ video: bytes });
+          }
+
+          if (videoRef.current && videoRef.current.paused) {
+            videoRef.current.play().catch(() => { });
+          }
+
+          const nowTs = performance.now();
+          if (nowTs - lastSyncCheckRef.current >= 60) {
+            lastSyncCheckRef.current = nowTs;
+            if (videoRef.current && videoRef.current.buffered.length > 0) {
+              const buf = videoRef.current.buffered;
+              const liveEdge = buf.end(buf.length - 1);
+              const latestRangeStart = buf.start(buf.length - 1);
+              const curTime = videoRef.current.currentTime;
+              const drift = liveEdge - curTime;
+
+              if (curTime < latestRangeStart || drift > 0.22) {
+                videoRef.current.playbackRate = 1.0;
+                videoRef.current.currentTime = Math.max(curTime, liveEdge - 0.02);
+              } else if (drift > 0.06) {
+                videoRef.current.playbackRate = 1.18;
+              } else if (videoRef.current.playbackRate !== 1.0) {
+                videoRef.current.playbackRate = 1.0;
+              }
+            }
+          }
+        } catch (e) {
+          console.warn('[JMuxer feed warning]', e);
+        }
+      }
+    };
+
+    const startWebRtcPeer = async () => {
+      if (typeof RTCPeerConnection === 'undefined') return;
+      destroyWebRtc();
+      try {
+        const pc = new RTCPeerConnection({
+          iceServers: [
+            { urls: 'stun:stun.l.google.com:19302' },
+            { urls: 'stun:stun1.l.google.com:19302' },
+            { urls: 'stun:stun.cloudflare.com:3478' },
+          ],
+        });
+        rtcPcRef.current = pc;
+
+        const ctrlDc = pc.createDataChannel('ctrl', { ordered: true, maxRetransmits: 2 });
+        ctrlDc.binaryType = 'arraybuffer';
+        rtcCtrlDcRef.current = ctrlDc;
+
+        const videoDc = pc.createDataChannel('video', { ordered: true, maxPacketLifeTime: 180 });
+        videoDc.binaryType = 'arraybuffer';
+        rtcVideoDcRef.current = videoDc;
+
+        const PING_BYTES = new Uint8Array([0x50, 0x49, 0x4e, 0x47]); // 'PING'
+        let pendingSeq = -1;
+        let pendingTotal = 0;
+        let pendingChunks: Uint8Array[] = [];
+        let pendingReceived = 0;
+        let lastCompletedSeq = -1;
+
+        const notifyFallbackToWs = () => {
+          if (webrtcActiveRef.current) {
+            webrtcActiveRef.current = false;
+            setTransportMode('ws');
+            if (ws.readyState === WebSocket.OPEN) {
+              const reqId = activeDeviceIdRef.current || id;
+              try {
+                ws.send(JSON.stringify({ type: 'webrtc-state', deviceId: reqId, active: false }));
+                ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId }));
+              } catch (e) { }
+            }
+          }
+        };
+
+        videoDc.onopen = () => {
+          webrtcActiveRef.current = true;
+          setTransportMode('udp');
+          if (ws.readyState === WebSocket.OPEN) {
+            const reqId = activeDeviceIdRef.current || id;
+            try { ws.send(JSON.stringify({ type: 'webrtc-state', deviceId: reqId, active: true })); } catch (e) { }
+          }
+        };
+        videoDc.onclose = notifyFallbackToWs;
+        videoDc.onerror = notifyFallbackToWs;
+
+        videoDc.onmessage = (ev) => {
+          if (!(ev.data instanceof ArrayBuffer)) return;
+          const pkt = new Uint8Array(ev.data);
+          if (pkt.length <= 6 || pkt[0] !== 0x56 || pkt[1] !== 0x46) return; // 'VF'
+          const totalChunks = pkt[2];
+          const chunkIdx = pkt[3];
+          const seq = (pkt[4] << 8) | pkt[5];
+          const payload = pkt.subarray(6);
+
+          if (totalChunks === 1 && chunkIdx === 0) {
+            if (lastCompletedSeq !== -1 && ((lastCompletedSeq + 1) & 0xffff) !== seq) {
+              // Packet expired over UDP: request clean IDR immediately
+              if (ctrlDc.readyState === 'open') {
+                try { ctrlDc.send(JSON.stringify({ type: 'request-keyframe' })); } catch (e) { }
+              }
+            }
+            lastCompletedSeq = seq;
+            decodeH264Payload(payload);
+            return;
+          }
+
+          if (seq !== pendingSeq) {
+            pendingSeq = seq;
+            pendingTotal = totalChunks;
+            pendingChunks = new Array(totalChunks);
+            pendingReceived = 0;
+          }
+          if (chunkIdx < pendingTotal && !pendingChunks[chunkIdx]) {
+            pendingChunks[chunkIdx] = payload.slice();
+            pendingReceived++;
+            if (pendingReceived === pendingTotal) {
+              let totalLen = 0;
+              for (let i = 0; i < pendingTotal; i++) totalLen += pendingChunks[i].length;
+              const full = new Uint8Array(totalLen);
+              let off = 0;
+              for (let i = 0; i < pendingTotal; i++) {
+                full.set(pendingChunks[i], off);
+                off += pendingChunks[i].length;
+              }
+              pendingSeq = -1;
+              lastCompletedSeq = seq;
+              decodeH264Payload(full);
+            }
+          }
+        };
+
+        ctrlDc.onopen = () => {
+          if (rtcPingTimerRef.current) clearInterval(rtcPingTimerRef.current);
+          rtcPingSentAtRef.current = performance.now();
+          try { ctrlDc.send(PING_BYTES); } catch (e) { }
+          rtcPingTimerRef.current = setInterval(() => {
+            if (ctrlDc.readyState === 'open') {
+              rtcPingSentAtRef.current = performance.now();
+              try { ctrlDc.send(PING_BYTES); } catch (e) { }
+            }
+          }, 3000);
+        };
+        ctrlDc.onclose = () => {
+          if (rtcPingTimerRef.current) {
+            clearInterval(rtcPingTimerRef.current);
+            rtcPingTimerRef.current = null;
+          }
+        };
+        ctrlDc.onmessage = (ev) => {
+          if (ev.data instanceof ArrayBuffer) {
+            const b = new Uint8Array(ev.data);
+            if (b.length === 4 && b[0] === 0x50 && b[1] === 0x4f && b[2] === 0x4e && b[3] === 0x47 && rtcPingSentAtRef.current > 0) {
+              setLatency(Math.max(1, Math.round(performance.now() - rtcPingSentAtRef.current)));
+            }
+          }
+        };
+
+        pc.onicecandidate = (ev) => {
+          if (ev.candidate && ev.candidate.candidate && ws.readyState === WebSocket.OPEN) {
+            const reqId = activeDeviceIdRef.current || id;
+            try {
+              ws.send(JSON.stringify({
+                type: 'ice-candidate',
+                deviceId: reqId,
+                candidate: ev.candidate.candidate,
+                sdpMid: ev.candidate.sdpMid || '0',
+              }));
+            } catch (e) { }
+          }
+        };
+
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.connectionState === 'closed') {
+            notifyFallbackToWs();
+          }
+        };
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        if (ws.readyState === WebSocket.OPEN && offer.sdp) {
+          const reqId = activeDeviceIdRef.current || id;
+          ws.send(JSON.stringify({ type: 'webrtc-offer', deviceId: reqId, sdp: offer.sdp }));
+        }
+      } catch (err) {
+        console.warn('[WebRTC] Init skipped, staying on WebSocket:', err);
+        destroyWebRtc();
+      }
+    };
 
     ws.onopen = () => {
       wsOpened = true;
@@ -747,12 +1141,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       // Actively request streaming frame feed from the agent
       const reqId = activeDeviceIdRef.current || id;
       ws.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
+      // Negotiate direct UDP P2P WebRTC in background (0ms startup wait!)
+      startWebRtcPeer();
 
       if (pingTimer) clearInterval(pingTimer);
       pingSentAt = performance.now();
       try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
       pingTimer = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (ws.readyState === WebSocket.OPEN && !webrtcActiveRef.current) {
           pingSentAt = performance.now();
           try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
         }
@@ -774,20 +1170,22 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       }, 2000);
     };
 
-    const lastFrameTimeRef = { current: performance.now() };
-    let pingSentAt = 0;
-    let hasReceivedVideo = false;
-    let frameCount = 0;
-    let lastTime = performance.now();
-
     ws.onmessage = (event) => {
       if (typeof event.data === 'string') {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'pong') {
-            if (pingSentAt > 0) {
+            if (pingSentAt > 0 && !webrtcActiveRef.current) {
               setLatency(Math.max(1, Math.round(performance.now() - pingSentAt)));
             }
+            return;
+          } else if (msg.type === 'webrtc-answer' && msg.sdp && rtcPcRef.current) {
+            rtcPcRef.current.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).catch((e) => {
+              console.warn('[WebRTC] setRemoteDescription warning:', e);
+            });
+            return;
+          } else if (msg.type === 'ice-candidate' && msg.candidate && rtcPcRef.current) {
+            rtcPcRef.current.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.sdpMid || '0' }).catch(() => { });
             return;
           } else if (msg.type === 'subscription-expired') {
             setStatus('subscription-expired');
@@ -862,15 +1260,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           return;
         }
 
-        hasReceivedVideo = true;
-        frameCount++;
-        const now = performance.now();
-        if (now - lastTime >= 1000) {
-          setFps(Math.round((frameCount * 1000) / (now - lastTime)));
-          frameCount = 0;
-          lastTime = now;
-        }
-
         // Auto-detect JPEG / PNG fallback
         if ((bytes[0] === 0xff && bytes[1] === 0xd8) || (bytes[0] === 0x89 && bytes[1] === 0x50)) {
           const blob = new Blob([event.data], { type: bytes[0] === 0xff ? 'image/jpeg' : 'image/png' });
@@ -895,172 +1284,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           return;
         }
 
-        // Auto-detect dynamic H.264 SPS resolution changes (e.g. rotation between portrait and landscape)
-        const meta = parseH264PacketMeta(bytes);
-        const spsDims = meta.hasSps ? parseH264SPS(bytes) : null;
-        if (spsDims && spsDims.width > 0 && spsDims.height > 0) {
-          const cur = activeStreamDimsRef.current;
-          if (!cur || cur.width !== spsDims.width || cur.height !== spsDims.height) {
-            const hadPreviousStream = !!cur;
-            activeStreamDimsRef.current = spsDims;
-            setStreamDimensions(spsDims);
-
-            if (hadPreviousStream && webCodecsDecoderRef.current) {
-              destroyWebCodecs();
-            } else if (hadPreviousStream && jmuxerRef.current) {
-              try {
-                if (typeof jmuxerRef.current.reset === 'function') {
-                  jmuxerRef.current.reset();
-                } else if (typeof jmuxerRef.current.clearBuffer === 'function') {
-                  jmuxerRef.current.clearBuffer();
-                }
-              } catch (err) { }
-            }
-          }
-        }
-
-        // PRIMARY PATH: Zero-buffer Hardware WebCodecs VideoDecoder (~3-8ms glass-to-glass latency)
-        if (webCodecsSupportedRef.current && !webCodecsFailedRef.current) {
-          try {
-            if (!meta.hasVcl) {
-              if (meta.hasSps) {
-                webCodecsConfigBufRef.current = bytes.slice();
-                if (meta.spsCodec) webCodecsCodecRef.current = meta.spsCodec;
-              }
-              return;
-            }
-
-            let chunkData = bytes;
-            if (meta.hasIdr && webCodecsConfigBufRef.current && !meta.hasSps) {
-              const merged = new Uint8Array(webCodecsConfigBufRef.current.length + bytes.length);
-              merged.set(webCodecsConfigBufRef.current, 0);
-              merged.set(bytes, webCodecsConfigBufRef.current.length);
-              chunkData = merged;
-              webCodecsConfigBufRef.current = null;
-            } else if (meta.hasIdr && meta.hasSps) {
-              webCodecsConfigBufRef.current = null;
-            }
-
-            const targetCodec = meta.spsCodec || webCodecsCodecRef.current || 'avc1.42001f';
-            const needsConfigure =
-              !webCodecsDecoderRef.current ||
-              webCodecsDecoderRef.current.state === 'closed' ||
-              (meta.spsCodec && webCodecsCodecRef.current && meta.spsCodec !== webCodecsCodecRef.current);
-
-            if (needsConfigure) {
-              if (!meta.hasIdr) return; // Wait for clean keyframe to initialize decoder
-              destroyWebCodecs();
-              const VideoDecoderCtor = (window as any).VideoDecoder;
-              const decoder = new VideoDecoderCtor({
-                output: (frame: any) => renderWebCodecsFrame(frame),
-                error: (err: any) => {
-                  console.warn('[WebCodecs] Falling back to JMuxer:', err);
-                  destroyWebCodecs();
-                  webCodecsFailedRef.current = true;
-                  initJMuxerFallback();
-                  if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                    const currentDeviceId = activeDeviceIdRef.current || id;
-                    try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId })); } catch (e) { }
-                  }
-                },
-              });
-              decoder.configure({
-                codec: targetCodec,
-                hardwareAcceleration: 'prefer-hardware',
-                optimizeForLatency: true,
-              });
-              webCodecsDecoderRef.current = decoder;
-              webCodecsCodecRef.current = targetCodec;
-              webCodecsHasKeyRef.current = false;
-            }
-
-            const decoder = webCodecsDecoderRef.current;
-            if (!decoder || decoder.state !== 'configured') return;
-
-            if (!webCodecsHasKeyRef.current) {
-              if (!meta.hasIdr) return;
-              webCodecsHasKeyRef.current = true;
-            }
-
-            // If decoder queue ever backs up on a slow GPU, resync cleanly at the next keyframe
-            if (decoder.decodeQueueSize > 8 && !meta.hasIdr) {
-              webCodecsHasKeyRef.current = false;
-              if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-                const currentDeviceId = activeDeviceIdRef.current || id;
-                try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId })); } catch (e) { }
-              }
-              return;
-            }
-
-            const ts = Math.max(webCodecsTsRef.current + 1, Math.round(performance.now() * 1000));
-            webCodecsTsRef.current = ts;
-            const EncodedVideoChunkCtor = (window as any).EncodedVideoChunk;
-            decoder.decode(new EncodedVideoChunkCtor({
-              type: meta.hasIdr ? 'key' : 'delta',
-              timestamp: ts,
-              data: chunkData,
-            }));
-            return;
-          } catch (wcErr) {
-            console.warn('[WebCodecs decode fallback]', wcErr);
-            destroyWebCodecs();
-            webCodecsFailedRef.current = true;
-            initJMuxerFallback();
-          }
-        }
-
-        // FALLBACK PATH: Hardware H.264 stream via JMuxer MSE (browsers without WebCodecs)
-        if (videoRef.current) {
-          videoRef.current.className = 'w-full h-full object-fill pointer-events-none select-none';
-          if (canvasRef.current) canvasRef.current.className = 'hidden';
-        }
-
-        if (!jmuxerRef.current) {
-          initJMuxerFallback();
-        }
-
-        if (jmuxerRef.current) {
-          try {
-            if (meta.hasVcl) {
-              jmuxerRef.current.feed({
-                video: bytes,
-                duration: 16,
-              });
-            } else {
-              jmuxerRef.current.feed({
-                video: bytes,
-              });
-            }
-
-            if (videoRef.current && videoRef.current.paused) {
-              videoRef.current.play().catch(() => { });
-            }
-
-            // Ultra-responsive live-edge sync: only move forward, never seek backward to older frames
-            const nowTs = performance.now();
-            if (nowTs - lastSyncCheckRef.current >= 60) {
-              lastSyncCheckRef.current = nowTs;
-              if (videoRef.current && videoRef.current.buffered.length > 0) {
-                const buf = videoRef.current.buffered;
-                const liveEdge = buf.end(buf.length - 1);
-                const latestRangeStart = buf.start(buf.length - 1);
-                const curTime = videoRef.current.currentTime;
-                const drift = liveEdge - curTime;
-
-                if (curTime < latestRangeStart || drift > 0.22) {
-                  videoRef.current.playbackRate = 1.0;
-                  videoRef.current.currentTime = Math.max(curTime, liveEdge - 0.02);
-                } else if (drift > 0.06) {
-                  videoRef.current.playbackRate = 1.18;
-                } else if (videoRef.current.playbackRate !== 1.0) {
-                  videoRef.current.playbackRate = 1.0;
-                }
-              }
-            }
-          } catch (e) {
-            console.warn('[JMuxer feed warning]', e);
-          }
-        }
+        decodeH264Payload(bytes);
       }
     };
 
@@ -1147,9 +1371,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const binaryTouchBufRef = useRef<ArrayBuffer>(new ArrayBuffer(12));
   const binaryTouchViewRef = useRef<DataView | null>(null);
 
-  // Zero-JSON 12-byte binary touch fast-path: ['T','C', action(0=down,1=up,2=move), 0, x, y, w, h]
+  // Zero-JSON 12-byte binary touch fast-path:
+  // Priority: 1) Direct WebRTC UDP ctrl DataChannel -> 2) Dedicated Control-Only WebSocket -> 3) Primary WS
   const sendBinaryTouch = (actionByte: 0 | 1 | 2, x: number, y: number, w?: number, h?: number) => {
-    if (!canControl || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    if (!canControl) return;
     const deviceWidth = w || streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
     const deviceHeight = h || streamDimensions?.height || videoRef.current?.videoHeight || device?.screen_height || 1600;
     if (!binaryTouchViewRef.current) {
@@ -1164,14 +1389,23 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     view.setUint16(6, Math.max(0, Math.min(65535, Math.round(y))), false);
     view.setUint16(8, Math.max(1, Math.min(65535, Math.round(deviceWidth))), false);
     view.setUint16(10, Math.max(1, Math.min(65535, Math.round(deviceHeight))), false);
-    wsRef.current.send(binaryTouchBufRef.current);
+
+    if (rtcCtrlDcRef.current && rtcCtrlDcRef.current.readyState === 'open') {
+      try { rtcCtrlDcRef.current.send(binaryTouchBufRef.current); return; } catch (e) { }
+    }
+    if (ctrlWsRef.current && ctrlWsRef.current.readyState === WebSocket.OPEN) {
+      try { ctrlWsRef.current.send(binaryTouchBufRef.current); return; } catch (e) { }
+    }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(binaryTouchBufRef.current);
+    }
   };
 
   const sendInput = (action: string, data: any = {}) => {
-    if (!canControl || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    if (!canControl) return;
     const deviceWidth = streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
     const deviceHeight = streamDimensions?.height || videoRef.current?.videoHeight || device?.screen_height || 1600;
-    wsRef.current.send(JSON.stringify({
+    const payload = JSON.stringify({
       type: 'control-input',
       deviceId: activeDeviceIdRef.current || id || shareDeviceId,
       action,
@@ -1180,7 +1414,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         height: deviceHeight,
         ...data,
       },
-    }));
+    });
+    if (rtcCtrlDcRef.current && rtcCtrlDcRef.current.readyState === 'open') {
+      try { rtcCtrlDcRef.current.send(payload); return; } catch (e) { }
+    }
+    if (ctrlWsRef.current && ctrlWsRef.current.readyState === WebSocket.OPEN) {
+      try { ctrlWsRef.current.send(payload); return; } catch (e) { }
+    }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(payload);
+    }
   };
 
   const refreshStream = () => {
@@ -1742,6 +1985,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             <span>{fps} FPS</span>
             <span className="text-gray-500">|</span>
             <span>{latency}ms</span>
+            <span className="text-gray-500">|</span>
+            <span className={transportMode === 'udp' ? 'text-emerald-400 font-bold' : 'text-blue-400 font-semibold'}>
+              {transportMode === 'udp' ? 'UDP P2P' : 'DUAL WS'}
+            </span>
           </div>
 
           <div className="hidden md:flex items-center gap-1 bg-gray-800/80 border border-gray-700/60 rounded-lg p-0.5 text-xs">
