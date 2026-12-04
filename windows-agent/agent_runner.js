@@ -737,28 +737,12 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: true });
     sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
   } else if (actionByte === 1) {
+    // Immediate 0ms UP injection at exact settled drag position (zero setTimeout delay, zero backwards lift jitter)
     const prev = lastTouchState.get(serial);
     const upX = (prev && prev.moved) ? prev.x : x;
     const upY = (prev && prev.moved) ? prev.y : y;
-    const dt = prev ? (now - prev.time) : 999;
-
-    // If MOVE and UP arrived in the same WAN TCP burst (<16ms apart), separate UP by 1 frame (16ms) at exact settled position
-    // so Android's VelocityTracker glides naturally instead of computing an infinite velocity spike & bouncing back!
-    if (prev && prev.moved && dt < 16) {
-      const waitMs = Math.max(8, 16 - dt);
-      const timer = setTimeout(() => {
-        pendingBinaryReleaseTimers.delete(serial);
-        const s = controlSockets.get(serial);
-        if (s && !s.destroyed) {
-          lastTouchState.set(serial, { isDown: false, x: upX, y: upY, width: targetW, height: targetH, time: Date.now(), moved: false });
-          sendScrcpyTouch(s, 1, upX, upY, targetW, targetH, serial);
-        }
-      }, waitMs);
-      pendingBinaryReleaseTimers.set(serial, { timer, x: upX, y: upY, w: targetW, h: targetH });
-    } else {
-      lastTouchState.set(serial, { isDown: false, x: upX, y: upY, width: targetW, height: targetH, time: now, moved: false });
-      sendScrcpyTouch(sock, 1, upX, upY, targetW, targetH, serial);
-    }
+    lastTouchState.set(serial, { isDown: false, x: upX, y: upY, width: targetW, height: targetH, time: now, moved: false });
+    sendScrcpyTouch(sock, 1, upX, upY, targetW, targetH, serial);
   }
 }
 
@@ -1976,8 +1960,8 @@ function startStream(deviceId, targetSerial) {
           } else {
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
-              // 96KB upload ceiling + GOP-aware drop: prevents progressive upload bufferbloat (>150ms drift) over long sessions
-              if (ws.bufferedAmount <= 96 * 1024) {
+              // 256KB ceiling + GOP-aware drop: smooth 60fps delivery without breaking mid-GOP P-frame chains
+              if (ws.bufferedAmount <= 256 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try {

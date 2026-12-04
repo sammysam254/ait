@@ -444,12 +444,12 @@ export class SignalingServer {
     const buffered = viewer.ws.bufferedAmount;
     const inFlight = viewer.inFlightFrames || 0;
     if (isAudio && (buffered > 24 * 1024 || inFlight >= 3)) return;
-    // Tight low-latency backpressure (96KB / 8 frames) prevents progressive TCP bufferbloat (>150ms drift) over long sessions
-    if (!isAudio && !isCritical && (buffered > 96 * 1024 || inFlight >= 8)) {
+    // Allow natural 60fps WAN bandwidth-delay product (~10-18 frames in flight at 160ms RTT) without dropping GOPs
+    if (!isAudio && !isCritical && (buffered > 256 * 1024 || inFlight >= 20)) {
       viewer.awaitingKeyframe = true;
       return;
     }
-    if (!isAudio && isCritical && (buffered > 256 * 1024 || inFlight >= 14)) {
+    if (!isAudio && isCritical && (buffered > 512 * 1024 || inFlight >= 28)) {
       viewer.awaitingKeyframe = true;
       return;
     }

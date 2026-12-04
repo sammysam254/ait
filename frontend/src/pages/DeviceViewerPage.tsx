@@ -757,8 +757,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const renderWebCodecsFrame = (frame: any) => {
     const queue = webCodecsFramesQueueRef.current;
-    // Cap stored decoded frames at 2 (~16-33ms max) so visual display NEVER drifts behind live touches
-    const maxStored = 2;
+    // ws-scrcpy BaseCanvasBasedPlayer: cap stored decoded frames (~66ms max) so latency stays locked to live while absorbing TCP bursts smoothly
+    const maxStored = 4;
     while (queue.length >= maxStored) {
       const old = queue.shift();
       if (old) {
@@ -997,8 +997,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             webCodecsHasKeyRef.current = true;
           }
 
-          // Strict low-latency decoder backlog ceiling (6 frames = ~100ms max) so decoder NEVER drifts behind live controls
-          if (decoder.decodeQueueSize > 6 && !meta.hasIdr) {
+          if (decoder.decodeQueueSize > 30 && !meta.hasIdr) {
             webCodecsHasKeyRef.current = false;
             return;
           }
@@ -1520,16 +1519,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     view.setUint16(10, Math.max(1, Math.min(65535, Math.round(deviceHeight))), false);
 
     if (rtcCtrlDcRef.current && rtcCtrlDcRef.current.readyState === 'open') {
-      if (actionByte === 2 && rtcCtrlDcRef.current.bufferedAmount > 4096) return;
       try { rtcCtrlDcRef.current.send(binaryTouchBufRef.current); return; } catch (e) { }
     }
     if (ctrlWsRef.current && ctrlWsRef.current.readyState === WebSocket.OPEN) {
-      // Never queue stale intermediate MOVE packets during brief mobile signal blips (always send DOWN/UP!)
-      if (actionByte === 2 && ctrlWsRef.current.bufferedAmount > 4096) return;
       try { ctrlWsRef.current.send(binaryTouchBufRef.current); return; } catch (e) { }
     }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      if (actionByte === 2 && wsRef.current.bufferedAmount > 16384) return;
       wsRef.current.send(binaryTouchBufRef.current);
     }
   };
@@ -1833,7 +1828,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
-  // Release finger/mouse cleanly at exact settled position (no finger-lift backwards jitter, no 0ms MOVE+UP TCP burst bounce-back)
+  // Release finger/mouse at 0ms immediately at exact settled position (zero setTimeout delay, zero backwards lift jitter)
   const releaseGestureSmoothly = (wasDragging: boolean, fallbackPos: { x: number; y: number; width?: number; height?: number }) => {
     const settled = (wasDragging && lastSentPosRef.current) ? lastSentPosRef.current : fallbackPos;
     const upPos = {
@@ -1842,22 +1837,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       width: settled.width || lastSentPosRef.current?.width || streamDimensions?.width || device?.screen_width || 720,
       height: settled.height || lastSentPosRef.current?.height || streamDimensions?.height || device?.screen_height || 1600,
     };
-    const sinceLastMove = performance.now() - lastMoveSentAtRef.current;
-    // Pure tap or already paused >=18ms -> immediate 0ms UP; mid-swipe release -> 1-frame (~16ms) clean separation so Android VelocityTracker glides smoothly instead of bouncing back!
-    if (!wasDragging || sinceLastMove >= 18) {
-      sendBinaryTouchRef.current(1, upPos.x, upPos.y, upPos.width, upPos.height);
-    } else {
-      const waitMs = Math.max(10, Math.round(18 - sinceLastMove));
-      pendingUpPayloadRef.current = upPos;
-      pendingUpTimerRef.current = setTimeout(() => {
-        pendingUpTimerRef.current = null;
-        const up = pendingUpPayloadRef.current;
-        pendingUpPayloadRef.current = null;
-        if (up) {
-          sendBinaryTouchRef.current(1, up.x, up.y, up.width, up.height);
-        }
-      }, waitMs);
-    }
+    sendBinaryTouchRef.current(1, upPos.x, upPos.y, upPos.width, upPos.height);
   };
 
   const releaseGestureSmoothlyRef = useRef(releaseGestureSmoothly);
@@ -1922,8 +1902,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
       const now = performance.now();
-      // 0ms immediate send on first move, then smooth 60Hz (16ms) native Android cadence — prevents WAN TCP bursts while staying silky smooth
-      if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 16) {
+      // 0ms immediate send on first move, then immediate up to 125Hz (8ms cap) with ZERO requestAnimationFrame wait!
+      if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
         isPointerDraggingRef.current = true;
         lastMoveSentAtRef.current = now;
         lastSentPosRef.current = coords;
@@ -2020,8 +2000,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
     const now = performance.now();
-    // 0ms immediate first move + smooth 60Hz (16ms) native Android cadence (prevents WAN TCP burst bounce-back on release)
-    if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 16) {
+    // 0ms immediate first move + immediate <=125Hz (8ms cap) updates (zero rAF frame wait)
+    if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
       isPointerDraggingRef.current = true;
       lastMoveSentAtRef.current = now;
       lastSentPosRef.current = coords;
