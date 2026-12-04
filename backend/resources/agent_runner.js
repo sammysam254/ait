@@ -2022,11 +2022,12 @@ function startStream(deviceId, targetSerial) {
         `video_bit_rate=${qp.bitRate}`,
       ];
       if (!compactScrcpySerials.has(serial)) {
-        scrcpyArgs.push('video_codec_options=i-frame-interval=2,low-latency=1,max-bframes=0');
+        scrcpyArgs.push('video_codec_options=i-frame-interval=2');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 
       let sawStackCorruption = false;
+      let sawCodecConfigError = false;
       scrcpyProc.stdout.on('data', (d) => {
         const text = d.toString().trim();
         if (text.includes('Device:') || text.includes('ERROR') || text.includes('WARN')) {
@@ -2037,14 +2038,15 @@ function startStream(deviceId, targetSerial) {
         const text = d.toString().trim();
         if (text) {
           if (text.includes('stack corruption')) sawStackCorruption = true;
+          if (text.includes('IllegalArgumentException') || text.includes('MediaCodec.configure')) sawCodecConfigError = true;
           console.warn('[scrcpy-video err]', text);
         }
       });
       scrcpyProc.on('error', (err) => console.error(`[StreamBridge] Video scrcpy error for ${serial}:`, err.message));
       scrcpyProc.on('exit', (code) => {
-        if (code === 134 || sawStackCorruption) {
+        if (code === 134 || sawStackCorruption || sawCodecConfigError) {
           compactScrcpySerials.add(serial);
-          console.warn(`[StreamBridge] Switching ${serial} to ultra-short scrcpy cmdline (Samsung Android 11 256B OMX guard).`);
+          console.warn(`[StreamBridge] Switching ${serial} to safe universal scrcpy args (MediaCodec/OMX guard).`);
         }
         console.warn(`[StreamBridge] Video scrcpy exited for ${serial} (code: ${code}). Stopping cleanly and restarting in 1.5s...`);
         if (active) {

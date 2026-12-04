@@ -267,6 +267,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const webCodecsRafRef = useRef<number | null>(null);
   const webCodecsTsRef = useRef<number>(0);
   const webCodecsFailedRef = useRef<boolean>(false);
+  const hasPaintedFrameRef = useRef<boolean>(false);
+  const lastAutoKfReqRef = useRef<number>(0);
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const ctrlWsRef = useRef<WebSocket | null>(null);
@@ -709,6 +711,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         }
         if (canvasCtxRef.current) {
           canvasCtxRef.current.drawImage(frame, 0, 0, canvas.width, canvas.height);
+          hasPaintedFrameRef.current = true;
         }
       }
     } finally {
@@ -771,6 +774,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     // Prefer zero-buffer hardware WebCodecs VideoDecoder (~3-8ms latency); only init JMuxer as fallback
     lastVideoFeedTsRef.current = 0;
+    hasPaintedFrameRef.current = false;
+    lastAutoKfReqRef.current = 0;
     destroyWebCodecs();
     webCodecsFailedRef.current = false;
     if (!webCodecsSupportedRef.current) {
@@ -875,7 +880,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             (meta.spsCodec && webCodecsCodecRef.current && meta.spsCodec !== webCodecsCodecRef.current);
 
           if (needsConfigure) {
-            if (!meta.hasIdr) return;
+            if (!meta.hasIdr) {
+              // Receiving P-frames before first IDR keyframe -> actively request an immediate IDR so screen never stays black!
+              const nowReq = performance.now();
+              if (nowReq - lastAutoKfReqRef.current > 1000 && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+                lastAutoKfReqRef.current = nowReq;
+                const devId = activeDeviceIdRef.current || id;
+                try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: devId })); } catch (e) { }
+              }
+              return;
+            }
             destroyWebCodecs();
             const VideoDecoderCtor = (window as any).VideoDecoder;
             const decoder = new VideoDecoderCtor({
@@ -949,6 +963,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         try {
           if (meta.hasVcl) {
             jmuxerRef.current.feed({ video: bytes, duration: 16 });
+            hasPaintedFrameRef.current = true;
           } else {
             jmuxerRef.current.feed({ video: bytes });
           }
@@ -1161,12 +1176,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       sendWsPing();
       pingTimer = setInterval(sendWsPing, 4000);
 
-      // Active watchdog: only request keyframe if no first frame arrived yet or stream truly stalled (>8s)
+      // Active watchdog: keep requesting keyframe every 1.5s until an actual frame is painted (fixes 60 FPS black screen!)
       if (streamPoller) clearInterval(streamPoller);
       streamPoller = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           const now = performance.now();
-          if (!hasReceivedVideo || now - lastFrameTimeRef.current > 8000) {
+          if (!hasPaintedFrameRef.current || !hasReceivedVideo || now - lastFrameTimeRef.current > 8000) {
             if (videoRef.current && videoRef.current.paused) {
               videoRef.current.play().catch(() => { });
             }
@@ -1174,7 +1189,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             try { ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId })); } catch (e) { }
           }
         }
-      }, 2000);
+      }, 1500);
     };
 
     ws.onmessage = (event) => {
