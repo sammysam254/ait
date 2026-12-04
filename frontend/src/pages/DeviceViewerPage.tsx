@@ -270,6 +270,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const webCodecsSwFallbackRef = useRef<boolean>(false);
   const hasPaintedFrameRef = useRef<boolean>(false);
   const lastAutoKfReqRef = useRef<number>(0);
+  const fpsTextRef = useRef<HTMLSpanElement | null>(null);
+  const latencyTextRef = useRef<HTMLSpanElement | null>(null);
   const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const ctrlWsRef = useRef<WebSocket | null>(null);
@@ -685,40 +687,54 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
+  // Official ws-scrcpy VSync WebCodecs painter: standard GPU-composited 2D canvas (no desynchronized mobile stutter)
   const renderWebCodecsFrame = (frame: any) => {
-    try {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const w = frame.displayWidth || frame.codedWidth;
-        const h = frame.displayHeight || frame.codedHeight;
-        if (w > 0 && h > 0) {
-          if (canvas.width !== w || canvas.height !== h) {
-            canvas.width = w;
-            canvas.height = h;
-            canvasCtxRef.current = null;
+    if (webCodecsPendingFrameRef.current) {
+      try { webCodecsPendingFrameRef.current.close(); } catch (e) { }
+    }
+    webCodecsPendingFrameRef.current = frame;
+
+    if (webCodecsRafRef.current === null) {
+      webCodecsRafRef.current = requestAnimationFrame(() => {
+        webCodecsRafRef.current = null;
+        const f = webCodecsPendingFrameRef.current;
+        webCodecsPendingFrameRef.current = null;
+        if (!f) return;
+        try {
+          const canvas = canvasRef.current;
+          if (canvas) {
+            const w = f.displayWidth || f.codedWidth;
+            const h = f.displayHeight || f.codedHeight;
+            if (w > 0 && h > 0) {
+              if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+                canvasCtxRef.current = null;
+              }
+              const cur = activeStreamDimsRef.current;
+              if (!cur || cur.width !== w || cur.height !== h) {
+                activeStreamDimsRef.current = { width: w, height: h };
+                setStreamDimensions({ width: w, height: h });
+              }
+            }
+            if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
+              canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
+            }
+            if (videoRef.current && videoRef.current.className !== 'hidden') {
+              videoRef.current.className = 'hidden';
+            }
+            if (!canvasCtxRef.current) {
+              canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
+            }
+            if (canvasCtxRef.current) {
+              canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
+              hasPaintedFrameRef.current = true;
+            }
           }
-          const cur = activeStreamDimsRef.current;
-          if (!cur || cur.width !== w || cur.height !== h) {
-            activeStreamDimsRef.current = { width: w, height: h };
-            setStreamDimensions({ width: w, height: h });
-          }
+        } finally {
+          try { f.close(); } catch (e) { }
         }
-        if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
-          canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
-        }
-        if (videoRef.current && videoRef.current.className !== 'hidden') {
-          videoRef.current.className = 'hidden';
-        }
-        if (!canvasCtxRef.current) {
-          canvasCtxRef.current = canvas.getContext('2d', { alpha: false, desynchronized: true });
-        }
-        if (canvasCtxRef.current) {
-          canvasCtxRef.current.drawImage(frame, 0, 0, canvas.width, canvas.height);
-          hasPaintedFrameRef.current = true;
-        }
-      }
-    } finally {
-      try { frame.close(); } catch (e) { }
+      });
     }
   };
 
@@ -801,7 +817,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       ctrlWsRef.current = ctrlWs;
       ctrlWs.onmessage = (ev) => {
         if (typeof ev.data === 'string' && ev.data.includes('"pong"') && pingSentAt > 0 && !webrtcActiveRef.current) {
-          setLatency(Math.max(1, Math.round(performance.now() - pingSentAt)));
+          const rtt = Math.max(1, Math.round(performance.now() - pingSentAt));
+          if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
         }
       };
       ctrlWs.onerror = () => { };
@@ -826,7 +843,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       frameCount++;
       const now = performance.now();
       if (now - lastTime >= 1000) {
-        setFps(Math.round((frameCount * 1000) / (now - lastTime)));
+        const curFps = Math.round((frameCount * 1000) / (now - lastTime));
+        if (fpsTextRef.current) fpsTextRef.current.textContent = `${curFps} FPS`;
         frameCount = 0;
         lastTime = now;
       }
@@ -1122,7 +1140,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           if (ev.data instanceof ArrayBuffer) {
             const b = new Uint8Array(ev.data);
             if (b.length === 4 && b[0] === 0x50 && b[1] === 0x4f && b[2] === 0x4e && b[3] === 0x47 && rtcPingSentAtRef.current > 0) {
-              setLatency(Math.max(1, Math.round(performance.now() - rtcPingSentAtRef.current)));
+              const rtt = Math.max(1, Math.round(performance.now() - rtcPingSentAtRef.current));
+              if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
             }
           }
         };
@@ -1165,8 +1184,13 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       // Actively request streaming frame feed from the agent
       const reqId = activeDeviceIdRef.current || id;
       ws.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
-      // Negotiate direct UDP P2P WebRTC in background (0ms startup wait!)
+      // Negotiate direct UDP P2P WebRTC in background (0ms startup wait!) + retry once at 10s if agent was installing WebRTC
       startWebRtcPeer();
+      setTimeout(() => {
+        if (isMountedRef.current && ws.readyState === WebSocket.OPEN && !webrtcActiveRef.current) {
+          startWebRtcPeer();
+        }
+      }, 10000);
 
       if (pingTimer) clearInterval(pingTimer);
       const sendWsPing = () => {
@@ -1202,7 +1226,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           const msg = JSON.parse(event.data);
           if (msg.type === 'pong') {
             if (pingSentAt > 0 && !webrtcActiveRef.current) {
-              setLatency(Math.max(1, Math.round(performance.now() - pingSentAt)));
+              const rtt = Math.max(1, Math.round(performance.now() - pingSentAt));
+              if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
             }
             return;
           } else if (msg.type === 'webrtc-answer' && msg.sdp && rtcPcRef.current) {
@@ -2008,9 +2033,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         <div className="flex items-center gap-1.5 md:gap-3 text-xs">
           <div className="flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-lg bg-gray-800/80 border border-gray-700/60 text-gray-300 text-[10px] md:text-xs">
             <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
-            <span>{fps} FPS</span>
+            <span ref={fpsTextRef}>{fps} FPS</span>
             <span className="text-gray-500">|</span>
-            <span>{latency}ms</span>
+            <span ref={latencyTextRef}>{latency}ms</span>
             <span className="text-gray-500">|</span>
             <span className={transportMode === 'udp' ? 'text-emerald-400 font-bold' : 'text-blue-400 font-semibold'}>
               {transportMode === 'udp' ? 'UDP P2P' : 'DUAL WS'}

@@ -1135,8 +1135,8 @@ function sendVideoToWebRtcPeers(serial, payload, isKeyframe) {
 function getQualityProfile(serial) {
   const q = deviceQuality.get(serial) || 'medium';
   if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 350000 };
-  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1100000 };
-  return { maxSize: 640, maxFps: 45, bitRate: 600000 };
+  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1400000 };
+  return { maxSize: 720, maxFps: 60, bitRate: 1000000 };
 }
 
 function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
@@ -1284,6 +1284,53 @@ function connectWebSocket() {
       consecutiveWsFailures = 0;
       lastActivityTime = Date.now();
       try { ws._socket?.setNoDelay?.(true); } catch (e) {}
+
+      // Open dedicated 0-video-bytes Control-Only TCP socket so video uploads NEVER block incoming touches/swipes!
+      try {
+        if (globalThis.__vertexCtrlWs) {
+          try { globalThis.__vertexCtrlWs.close(); } catch (e) {}
+        }
+        const ctrlWsUrl = `${wsUrl}&channel=ctrl`;
+        const ctrlWs = new WsClient(ctrlWsUrl, { perMessageDeflate: false });
+        globalThis.__vertexCtrlWs = ctrlWs;
+        ctrlWs.onopen = () => {
+          try { ctrlWs._socket?.setNoDelay?.(true); } catch (e) {}
+          console.log('[StreamBridge] 🎮 Dedicated 0-video-bytes Control TCP channel OPEN');
+        };
+        ctrlWs.onmessage = async (event) => {
+          try {
+            if (typeof event.data !== 'string') {
+              const rawBuf = Buffer.isBuffer(event.data)
+                ? event.data
+                : (event.data instanceof ArrayBuffer
+                  ? Buffer.from(event.data)
+                  : (ArrayBuffer.isView(event.data) ? Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength) : null));
+              if (rawBuf && rawBuf.length === 48 && rawBuf[36] === 0x54 && rawBuf[37] === 0x43) {
+                const devId = rawBuf.subarray(0, 36).toString('ascii');
+                const targetSerial = deviceIdToSerial.get(devId) || registeredDevices.get(devId) || '';
+                if (targetSerial) {
+                  handleFastBinaryTouch(
+                    targetSerial,
+                    rawBuf[38],
+                    rawBuf.readUInt16BE(40),
+                    rawBuf.readUInt16BE(42),
+                    rawBuf.readUInt16BE(44),
+                    rawBuf.readUInt16BE(46)
+                  );
+                }
+                return;
+              }
+            }
+            const text = typeof event.data === 'string' ? event.data : event.data.toString();
+            const parsed = JSON.parse(text);
+            if (parsed.type === 'control-input') {
+              await handleMessage(parsed);
+            }
+          } catch (e) {}
+        };
+        ctrlWs.onerror = () => {};
+        ctrlWs.onclose = () => {};
+      } catch (e) {}
 
       // Active bidirectional RFC 6455 transport ping every 8s: keeps Cloudflare and Nginx reverse proxies permanently alive
       if (pingInterval) clearInterval(pingInterval);

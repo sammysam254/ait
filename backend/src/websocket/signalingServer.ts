@@ -63,7 +63,16 @@ export class SignalingServer {
   private wss: WebSocketServer;
   private deviceRooms: Map<string, DeviceRoom> = new Map();
   private connectedAgents: Set<ClientSession> = new Set();
+  private agentCtrlSockets: Map<string, WebSocket> = new Map();
   private serialToDeviceId: Map<string, string> = new Map();
+
+  private getAgentControlWs(agentSession: ClientSession): WebSocket {
+    if (agentSession.agentId) {
+      const ctrl = this.agentCtrlSockets.get(agentSession.agentId);
+      if (ctrl && ctrl.readyState === WebSocket.OPEN) return ctrl;
+    }
+    return agentSession.ws;
+  }
 
   constructor(server: HttpServer) {
     SignalingServer.instance = this;
@@ -212,6 +221,23 @@ export class SignalingServer {
           if (orgBlock.blocked) {
             ws.send(JSON.stringify({ type: 'account-suspended', message: 'Organization account is suspended.' }));
             ws.close(4003, 'Account suspended');
+            return;
+          }
+          if (isControlOnly && decoded.agentId) {
+            // Dedicated 0-video-bytes control-only TCP socket for this US host agent
+            this.agentCtrlSockets.set(decoded.agentId, ws);
+            ws.on('close', () => {
+              if (this.agentCtrlSockets.get(decoded.agentId) === ws) {
+                this.agentCtrlSockets.delete(decoded.agentId);
+              }
+            });
+            ws.on('message', (data: Buffer | string) => {
+              try {
+                if (typeof data === 'string' && data.includes('"ping"')) {
+                  ws.send(JSON.stringify({ type: 'pong' }));
+                }
+              } catch (e) {}
+            });
             return;
           }
           // Connected agent
@@ -798,15 +824,16 @@ export class SignalingServer {
             }
 
             room.agent = agentSession;
+            const targetAgentWs = this.getAgentControlWs(agentSession);
             if (agentSession.supportsBinaryTouch) {
               const out = Buffer.allocUnsafe(48);
               canonicalDevIdBuf.copy(out, 0, 0, 36);
               raw.copy(out, 36, 0, 12);
-              agentSession.ws.send(out);
+              targetAgentWs.send(out);
             } else {
               // Backward-compatible JSON translation for older US agents that haven't restarted yet
               const actionName = actionByte === 0 ? 'touch_down' : (actionByte === 1 ? 'touch_up' : 'touch_move');
-              agentSession.ws.send(JSON.stringify({
+              targetAgentWs.send(JSON.stringify({
                 type: 'control-input',
                 deviceId: dev ? dev.id : deviceId,
                 serial: serial || (dev ? dev.adb_serial : ''),
@@ -885,9 +912,9 @@ export class SignalingServer {
                 action === 'back' || action === 'home' || action === 'recents' ||
                 action === 'power' || action === 'volume_up' || action === 'volume_down' ||
                 action === 'rotate' || action === 'reboot') {
-              // Zero-latency pass-through — no extra processing
+              // Zero-latency pass-through over dedicated control socket (0 video bytes on this pipe!)
               room.agent = agentSession;
-              agentSession.ws.send(JSON.stringify({
+              this.getAgentControlWs(agentSession).send(JSON.stringify({
                 type: 'control-input',
                 deviceId: targetDevId,
                 serial: serial || (dev ? dev.adb_serial : ''),
