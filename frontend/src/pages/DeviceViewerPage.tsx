@@ -757,8 +757,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const renderWebCodecsFrame = (frame: any) => {
     const queue = webCodecsFramesQueueRef.current;
-    // ws-scrcpy BaseCanvasBasedPlayer: cap stored decoded frames (~66ms max) so latency stays locked to live while absorbing TCP bursts smoothly
-    const maxStored = 4;
+    // Cap stored decoded frames at 2 (~16-33ms max) so visual display NEVER drifts behind live touches
+    const maxStored = 2;
     while (queue.length >= maxStored) {
       const old = queue.shift();
       if (old) {
@@ -843,22 +843,32 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     ws.binaryType = 'arraybuffer';
 
     // Dedicated Control-Only WebSocket (0 video bytes on this TCP socket so video keyframes NEVER block touches!)
-    try {
-      const ctrlUrl = `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}channel=ctrl`;
-      const ctrlWs = new WebSocket(ctrlUrl);
-      ctrlWs.binaryType = 'arraybuffer';
-      ctrlWsRef.current = ctrlWs;
-      ctrlWs.onmessage = (ev) => {
-        if (typeof ev.data === 'string' && ev.data.includes('"pong"') && pingSentAt > 0 && !webrtcActiveRef.current) {
-          const rtt = Math.max(1, Math.round(performance.now() - pingSentAt));
-          if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
-        }
-      };
-      ctrlWs.onerror = () => { };
-      ctrlWs.onclose = () => {
-        if (ctrlWsRef.current === ctrlWs) ctrlWsRef.current = null;
-      };
-    } catch (e) { }
+    // Includes automatic reconnect so DUAL WS stays permanently active across long sessions without silently falling back to the video pipe.
+    let ctrlReconnectTimer: any = null;
+    const openCtrlWs = () => {
+      if (!isMountedRef.current || wsRef.current !== ws) return;
+      try {
+        const ctrlUrl = `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}channel=ctrl`;
+        const ctrlWs = new WebSocket(ctrlUrl);
+        ctrlWs.binaryType = 'arraybuffer';
+        ctrlWsRef.current = ctrlWs;
+        ctrlWs.onmessage = (ev) => {
+          if (typeof ev.data === 'string' && ev.data.includes('"pong"') && pingSentAt > 0 && !webrtcActiveRef.current) {
+            const rtt = Math.max(1, Math.round(performance.now() - pingSentAt));
+            if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
+          }
+        };
+        ctrlWs.onerror = () => { };
+        ctrlWs.onclose = () => {
+          if (ctrlWsRef.current === ctrlWs) ctrlWsRef.current = null;
+          if (isMountedRef.current && wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
+            if (ctrlReconnectTimer) clearTimeout(ctrlReconnectTimer);
+            ctrlReconnectTimer = setTimeout(openCtrlWs, 1200);
+          }
+        };
+      } catch (e) { }
+    };
+    openCtrlWs();
 
     let pingTimer: any = null;
     let streamPoller: any = null;
@@ -987,7 +997,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             webCodecsHasKeyRef.current = true;
           }
 
-          if (decoder.decodeQueueSize > 30 && !meta.hasIdr) {
+          // Strict low-latency decoder backlog ceiling (6 frames = ~100ms max) so decoder NEVER drifts behind live controls
+          if (decoder.decodeQueueSize > 6 && !meta.hasIdr) {
             webCodecsHasKeyRef.current = false;
             return;
           }
@@ -1414,6 +1425,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     ws.onclose = (event) => {
       clearInterval(streamPoller);
       if (pingTimer) clearInterval(pingTimer);
+      if (ctrlReconnectTimer) { clearTimeout(ctrlReconnectTimer); ctrlReconnectTimer = null; }
       console.warn(`[Viewer] WebSocket disconnected (code: ${event.code}). Auto-reconnecting in 1.5s...`);
       if (event.code === 4003 || event.code === 4002) {
         if (isPublicShare) {
@@ -1508,12 +1520,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     view.setUint16(10, Math.max(1, Math.min(65535, Math.round(deviceHeight))), false);
 
     if (rtcCtrlDcRef.current && rtcCtrlDcRef.current.readyState === 'open') {
+      if (actionByte === 2 && rtcCtrlDcRef.current.bufferedAmount > 4096) return;
       try { rtcCtrlDcRef.current.send(binaryTouchBufRef.current); return; } catch (e) { }
     }
     if (ctrlWsRef.current && ctrlWsRef.current.readyState === WebSocket.OPEN) {
+      // Never queue stale intermediate MOVE packets during brief mobile signal blips (always send DOWN/UP!)
+      if (actionByte === 2 && ctrlWsRef.current.bufferedAmount > 4096) return;
       try { ctrlWsRef.current.send(binaryTouchBufRef.current); return; } catch (e) { }
     }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      if (actionByte === 2 && wsRef.current.bufferedAmount > 16384) return;
       wsRef.current.send(binaryTouchBufRef.current);
     }
   };

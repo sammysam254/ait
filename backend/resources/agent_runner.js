@@ -1321,52 +1321,79 @@ function connectWebSocket() {
       lastActivityTime = Date.now();
       try { ws._socket?.setNoDelay?.(true); } catch (e) {}
 
-      // Open dedicated 0-video-bytes Control-Only TCP socket so video uploads NEVER block incoming touches/swipes!
-      try {
-        if (globalThis.__vertexCtrlWs) {
-          try { globalThis.__vertexCtrlWs.close(); } catch (e) {}
-        }
-        const ctrlWsUrl = `${wsUrl}&channel=ctrl`;
-        const ctrlWs = new WsClient(ctrlWsUrl, { perMessageDeflate: false });
-        globalThis.__vertexCtrlWs = ctrlWs;
-        ctrlWs.onopen = () => {
-          try { ctrlWs._socket?.setNoDelay?.(true); } catch (e) {}
-          console.log('[StreamBridge] 🎮 Dedicated 0-video-bytes Control TCP channel OPEN');
-        };
-        ctrlWs.onmessage = async (event) => {
-          try {
-            if (typeof event.data !== 'string') {
-              const rawBuf = Buffer.isBuffer(event.data)
-                ? event.data
-                : (event.data instanceof ArrayBuffer
-                  ? Buffer.from(event.data)
-                  : (ArrayBuffer.isView(event.data) ? Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength) : null));
-              if (rawBuf && rawBuf.length === 48 && rawBuf[36] === 0x54 && rawBuf[37] === 0x43) {
-                const devId = rawBuf.subarray(0, 36).toString('ascii');
-                const targetSerial = deviceIdToSerial.get(devId) || registeredDevices.get(devId) || '';
-                if (targetSerial) {
-                  handleFastBinaryTouch(
-                    targetSerial,
-                    rawBuf[38],
-                    rawBuf.readUInt16BE(40),
-                    rawBuf.readUInt16BE(42),
-                    rawBuf.readUInt16BE(44),
-                    rawBuf.readUInt16BE(46)
-                  );
+      // Open dedicated 0-video-bytes Control-Only TCP socket with 8s keepalive ping + auto-reconnect
+      // so NAT/proxy idle timeouts NEVER kill the control pipe or force touches onto the video socket!
+      const openAgentCtrlWs = () => {
+        if (!ws || ws.readyState !== 1) return;
+        try {
+          if (globalThis.__vertexCtrlPingTimer) {
+            clearInterval(globalThis.__vertexCtrlPingTimer);
+            globalThis.__vertexCtrlPingTimer = null;
+          }
+          if (globalThis.__vertexCtrlWs) {
+            try { globalThis.__vertexCtrlWs.onclose = null; globalThis.__vertexCtrlWs.close(); } catch (e) {}
+          }
+          const ctrlWsUrl = `${wsUrl}&channel=ctrl`;
+          const ctrlWs = new WsClient(ctrlWsUrl, { perMessageDeflate: false });
+          globalThis.__vertexCtrlWs = ctrlWs;
+          ctrlWs.onopen = () => {
+            try { ctrlWs._socket?.setNoDelay?.(true); } catch (e) {}
+            console.log('[StreamBridge] 🎮 Dedicated 0-video-bytes Control TCP channel OPEN');
+            if (globalThis.__vertexCtrlPingTimer) clearInterval(globalThis.__vertexCtrlPingTimer);
+            globalThis.__vertexCtrlPingTimer = setInterval(() => {
+              if (ctrlWs && ctrlWs.readyState === 1) {
+                try { ctrlWs.send(JSON.stringify({ type: 'ping' })); } catch (e) {}
+              }
+            }, 8000);
+          };
+          ctrlWs.onmessage = async (event) => {
+            try {
+              if (typeof event.data !== 'string') {
+                const rawBuf = Buffer.isBuffer(event.data)
+                  ? event.data
+                  : (event.data instanceof ArrayBuffer
+                    ? Buffer.from(event.data)
+                    : (ArrayBuffer.isView(event.data) ? Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength) : null));
+                if (rawBuf && rawBuf.length === 48 && rawBuf[36] === 0x54 && rawBuf[37] === 0x43) {
+                  const devId = rawBuf.subarray(0, 36).toString('ascii');
+                  const targetSerial = deviceIdToSerial.get(devId) || registeredDevices.get(devId) || '';
+                  if (targetSerial) {
+                    handleFastBinaryTouch(
+                      targetSerial,
+                      rawBuf[38],
+                      rawBuf.readUInt16BE(40),
+                      rawBuf.readUInt16BE(42),
+                      rawBuf.readUInt16BE(44),
+                      rawBuf.readUInt16BE(46)
+                    );
+                  }
+                  return;
                 }
-                return;
+              }
+              const text = typeof event.data === 'string' ? event.data : event.data.toString();
+              if (text.includes('"pong"')) return;
+              const parsed = JSON.parse(text);
+              if (parsed.type === 'control-input') {
+                await handleMessage(parsed);
+              }
+            } catch (e) {}
+          };
+          ctrlWs.onerror = () => {};
+          ctrlWs.onclose = () => {
+            if (globalThis.__vertexCtrlPingTimer) {
+              clearInterval(globalThis.__vertexCtrlPingTimer);
+              globalThis.__vertexCtrlPingTimer = null;
+            }
+            if (globalThis.__vertexCtrlWs === ctrlWs) {
+              globalThis.__vertexCtrlWs = null;
+              if (ws && ws.readyState === 1) {
+                setTimeout(openAgentCtrlWs, 1200);
               }
             }
-            const text = typeof event.data === 'string' ? event.data : event.data.toString();
-            const parsed = JSON.parse(text);
-            if (parsed.type === 'control-input') {
-              await handleMessage(parsed);
-            }
-          } catch (e) {}
-        };
-        ctrlWs.onerror = () => {};
-        ctrlWs.onclose = () => {};
-      } catch (e) {}
+          };
+        } catch (e) {}
+      };
+      openAgentCtrlWs();
 
       // Active bidirectional RFC 6455 transport ping every 8s: keeps Cloudflare and Nginx reverse proxies permanently alive
       if (pingInterval) clearInterval(pingInterval);
@@ -1949,8 +1976,8 @@ function startStream(deviceId, targetSerial) {
           } else {
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
-              // 256KB ceiling + GOP-aware drop: smooth 60fps delivery without breaking mid-GOP P-frame chains
-              if (ws.bufferedAmount <= 256 * 1024) {
+              // 96KB upload ceiling + GOP-aware drop: prevents progressive upload bufferbloat (>150ms drift) over long sessions
+              if (ws.bufferedAmount <= 96 * 1024) {
                 const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
                 if (targetDevId) {
                   try {
