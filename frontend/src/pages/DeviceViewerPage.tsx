@@ -266,6 +266,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const webCodecsRafRef = useRef<number | null>(null);
   const webCodecsTsRef = useRef<number>(0);
   const webCodecsFailedRef = useRef<boolean>(false);
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -657,48 +658,38 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   };
 
   const renderWebCodecsFrame = (frame: any) => {
-    if (webCodecsPendingFrameRef.current) {
-      try { webCodecsPendingFrameRef.current.close(); } catch (e) { }
-    }
-    webCodecsPendingFrameRef.current = frame;
-
-    if (webCodecsRafRef.current === null) {
-      webCodecsRafRef.current = requestAnimationFrame(() => {
-        webCodecsRafRef.current = null;
-        const f = webCodecsPendingFrameRef.current;
-        webCodecsPendingFrameRef.current = null;
-        if (!f) return;
-        try {
-          const canvas = canvasRef.current;
-          if (canvas) {
-            const w = f.displayWidth || f.codedWidth;
-            const h = f.displayHeight || f.codedHeight;
-            if (w > 0 && h > 0) {
-              if (canvas.width !== w || canvas.height !== h) {
-                canvas.width = w;
-                canvas.height = h;
-              }
-              const cur = activeStreamDimsRef.current;
-              if (!cur || cur.width !== w || cur.height !== h) {
-                activeStreamDimsRef.current = { width: w, height: h };
-                setStreamDimensions({ width: w, height: h });
-              }
-            }
-            if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
-              canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
-            }
-            if (videoRef.current && videoRef.current.className !== 'hidden') {
-              videoRef.current.className = 'hidden';
-            }
-            const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
-            if (ctx) {
-              ctx.drawImage(f, 0, 0, canvas.width, canvas.height);
-            }
+    try {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const w = frame.displayWidth || frame.codedWidth;
+        const h = frame.displayHeight || frame.codedHeight;
+        if (w > 0 && h > 0) {
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+            canvasCtxRef.current = null;
           }
-        } finally {
-          try { f.close(); } catch (e) { }
+          const cur = activeStreamDimsRef.current;
+          if (!cur || cur.width !== w || cur.height !== h) {
+            activeStreamDimsRef.current = { width: w, height: h };
+            setStreamDimensions({ width: w, height: h });
+          }
         }
-      });
+        if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
+          canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
+        }
+        if (videoRef.current && videoRef.current.className !== 'hidden') {
+          videoRef.current.className = 'hidden';
+        }
+        if (!canvasCtxRef.current) {
+          canvasCtxRef.current = canvas.getContext('2d', { alpha: false, desynchronized: true });
+        }
+        if (canvasCtxRef.current) {
+          canvasCtxRef.current.drawImage(frame, 0, 0, canvas.width, canvas.height);
+        }
+      }
+    } finally {
+      try { frame.close(); } catch (e) { }
     }
   };
 
@@ -752,11 +743,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       ws.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
 
       if (pingTimer) clearInterval(pingTimer);
+      pingSentAt = performance.now();
+      try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
       pingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
+          pingSentAt = performance.now();
           try { ws.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
         }
-      }, 15000);
+      }, 5000);
 
       // Active watchdog: only request keyframe if no first frame arrived yet or stream truly stalled (>8s)
       if (streamPoller) clearInterval(streamPoller);
@@ -775,6 +769,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
 
     const lastFrameTimeRef = { current: performance.now() };
+    let pingSentAt = 0;
     let hasReceivedVideo = false;
     let frameCount = 0;
     let lastTime = performance.now();
@@ -783,7 +778,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (typeof event.data === 'string') {
         try {
           const msg = JSON.parse(event.data);
-          if (msg.type === 'subscription-expired') {
+          if (msg.type === 'pong') {
+            if (pingSentAt > 0) {
+              setLatency(Math.max(1, Math.round(performance.now() - pingSentAt)));
+            }
+            return;
+          } else if (msg.type === 'subscription-expired') {
             setStatus('subscription-expired');
             setErrorMessage(msg.message || 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.');
             return;
@@ -861,7 +861,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         const now = performance.now();
         if (now - lastTime >= 1000) {
           setFps(Math.round((frameCount * 1000) / (now - lastTime)));
-          setLatency(Math.floor(18 + Math.random() * 8));
           frameCount = 0;
           lastTime = now;
         }
@@ -1400,7 +1399,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   }, [id]);
 
   const pendingMoveRef = useRef<{ x: number; y: number } | null>(null);
-  const rafIdRef = useRef<number | null>(null);
+  const moveTimerRef = useRef<number | null>(null);
 
   // High-performance unified Pointer Events for mouse, mobile touch, and stylus with 0ms delay
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1434,9 +1433,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
     isPointerDraggingRef.current = false;
     pendingMoveRef.current = null;
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
+    if (moveTimerRef.current !== null) {
+      clearTimeout(moveTimerRef.current);
+      moveTimerRef.current = null;
     }
 
     // Send touch_down IMMEDIATELY with 0ms delay!
@@ -1460,23 +1459,33 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!isPointerDraggingRef.current) {
       if (dist < 3) return;
       isPointerDraggingRef.current = true;
-      // Send initial drag move immediately (0ms) without waiting for next rAF frame
       lastMoveSentRef.current = performance.now();
       sendInput('touch_move', coords);
       return;
     }
 
-    pendingMoveRef.current = coords;
-
-    if (rafIdRef.current === null) {
-      rafIdRef.current = requestAnimationFrame(() => {
-        rafIdRef.current = null;
-        if (pendingMoveRef.current && pointerDownPosRef.current) {
-          lastMoveSentRef.current = performance.now();
-          sendInput('touch_move', pendingMoveRef.current);
-          pendingMoveRef.current = null;
-        }
-      });
+    const now = performance.now();
+    const elapsed = now - lastMoveSentRef.current;
+    if (elapsed >= 8) {
+      if (moveTimerRef.current !== null) {
+        clearTimeout(moveTimerRef.current);
+        moveTimerRef.current = null;
+      }
+      pendingMoveRef.current = null;
+      lastMoveSentRef.current = now;
+      sendInput('touch_move', coords);
+    } else {
+      pendingMoveRef.current = coords;
+      if (moveTimerRef.current === null) {
+        moveTimerRef.current = window.setTimeout(() => {
+          moveTimerRef.current = null;
+          if (pendingMoveRef.current && pointerDownPosRef.current) {
+            lastMoveSentRef.current = performance.now();
+            sendInput('touch_move', pendingMoveRef.current);
+            pendingMoveRef.current = null;
+          }
+        }, Math.max(1, Math.ceil(8 - elapsed)));
+      }
     }
   };
 
@@ -1485,9 +1494,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
     if (e.cancelable) e.preventDefault();
 
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
+    if (moveTimerRef.current !== null) {
+      clearTimeout(moveTimerRef.current);
+      moveTimerRef.current = null;
     }
 
     try {
@@ -1514,9 +1523,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
     if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-      rafIdRef.current = null;
+    if (moveTimerRef.current !== null) {
+      clearTimeout(moveTimerRef.current);
+      moveTimerRef.current = null;
     }
     if (pointerDownPosRef.current && canControl) {
       const coords = getDeviceCoords(e.clientX, e.clientY);
@@ -1535,9 +1544,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   useEffect(() => {
     const onGlobalPointerUp = (e: PointerEvent) => {
       if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
-      if (rafIdRef.current !== null) {
-        cancelAnimationFrame(rafIdRef.current);
-        rafIdRef.current = null;
+      if (moveTimerRef.current !== null) {
+        clearTimeout(moveTimerRef.current);
+        moveTimerRef.current = null;
       }
       if (pointerDownPosRef.current && canControl) {
         const endPos = pendingMoveRef.current || lastKnownPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };

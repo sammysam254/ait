@@ -530,6 +530,11 @@ async function ensureDeviceAwake(serial) {
       'settings put global hide_error_dialogs 1; ' +
       'settings put system screen_off_timeout 600000; ' +
       'logcat -b all -c 2>/dev/null || true; ' +
+      'settings put secure limit_ad_tracking 0; ' +
+      'settings put global ad_id_disabled 0; ' +
+      'PDNS=$(settings get global private_dns_specifier 2>/dev/null); ' +
+      'case "$PDNS" in *adguard*|*nextdns*|*adblock*|*controld*|*rethinkdns*|*blahdns*|*pihole*|*dnsforge*|*mullvad*|*libredns*) ' +
+      'settings put global private_dns_mode off; settings delete global private_dns_specifier 2>/dev/null || true;; esac; ' +
       'dumpsys battery reset 2>/dev/null || true; ' +
       'settings put global window_animation_scale 1.0; ' +
       'settings put global transition_animation_scale 1.0; ' +
@@ -613,7 +618,7 @@ function flushTouchPacer(serial) {
     sendScrcpyTouch(sock, 2, mv.x, mv.y, mv.w, mv.h);
 
     if (pacer.pendingUp) {
-      const settleMs = pacer.emaSpeed >= 2600 ? (10 + Math.floor(Math.random() * 8)) : 0;
+      const settleMs = pacer.emaSpeed >= 2800 ? (8 + Math.floor(Math.random() * 6)) : 0;
       if (settleMs > 0) {
         pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
       } else {
@@ -677,8 +682,8 @@ async function injectInput(serial, action, data) {
             touchPacers.set(serial, pacer);
           }
           const elapsed = now - pacer.lastInjectAt;
-          if (!pacer.timer && elapsed >= 6) {
-            const dt = Math.max(8, elapsed);
+          if (!pacer.timer && elapsed >= 4) {
+            const dt = Math.max(6, elapsed);
             const stepSpeed = (Math.hypot(x - pacer.lastX, y - pacer.lastY) * 1000) / dt;
             pacer.emaSpeed = pacer.emaSpeed * 0.5 + stepSpeed * 0.5;
             pacer.lastInjectAt = now;
@@ -688,10 +693,10 @@ async function injectInput(serial, action, data) {
             lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now });
             sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
           } else {
-            // Coalesce bursty TCP arrivals (>=6ms) so VelocityTracker never sees 0.1ms spikes
+            // Coalesce bursty TCP arrivals (>=4ms) so VelocityTracker never sees 0.1ms spikes
             pacer.pendingMove = { x, y, w: targetW, h: targetH };
             if (!pacer.timer) {
-              const wait = Math.max(2, 6 - elapsed);
+              const wait = Math.max(2, 4 - elapsed);
               pacer.timer = setTimeout(() => flushTouchPacer(serial), wait);
             }
           }
@@ -710,11 +715,11 @@ async function injectInput(serial, action, data) {
               if (!pacer.timer) {
                 pacer.timer = setTimeout(() => flushTouchPacer(serial), 2);
               }
-            } else if (pacer.emaSpeed >= 2600) {
-              // Only extreme mouse flicks get a brief natural thumb-settle (10-17ms); normal swipes lift at 0ms
+            } else if (pacer.emaSpeed >= 2800) {
+              // Only extreme mouse flicks get a tiny natural thumb-settle (8-13ms); normal swipes lift at 0ms
               sendScrcpyTouch(sock, 2, x, y, targetW, targetH);
               pacer.pendingUp = { x, y, w: targetW, h: targetH };
-              const settleMs = 10 + Math.floor(Math.random() * 8);
+              const settleMs = 8 + Math.floor(Math.random() * 6);
               pacer.timer = setTimeout(() => flushTouchPacer(serial), settleMs);
             } else {
               clearTouchPacer(serial);
@@ -1696,10 +1701,10 @@ function startStream(deviceId, targetSerial) {
         'audio=false',
         'max_size=720',
         'max_fps=60',
-        'video_bit_rate=1500000',
+        'video_bit_rate=1000000',
       ];
       if (!compactScrcpySerials.has(serial)) {
-        scrcpyArgs.push('video_codec_options=i-frame-interval=2,repeat-previous-frame-after:long=250000');
+        scrcpyArgs.push('video_codec_options=i-frame-interval=2,low-latency=1,max-bframes=0');
       }
       scrcpyProc = spawn(adbPath, scrcpyArgs);
 
