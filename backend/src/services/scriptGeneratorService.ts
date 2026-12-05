@@ -312,13 +312,33 @@ if %errorLevel% neq 0 (
     cmd /k
 )
 
-REM Install lightweight ws and node-datachannel libraries once for TCP_NODELAY + WebRTC UDP P2P transport
-if not exist "%VERTEX_DIR%\\node_modules\\node-datachannel\\package.json" (
-    echo [*] Enabling low-latency WebSocket + WebRTC UDP P2P transport...
-    pushd "%VERTEX_DIR%"
-    call npm install --no-save --no-audit --no-fund --silent ws node-datachannel >nul 2>&1
-    popd
+REM Locate npm.cmd next to Node.js so fresh Node installations work even before PATH reloads
+set "NPM_BIN="
+for %%I in ("%NODE_BIN%") do set "NODE_DIR=%%~dpI"
+if exist "%NODE_DIR%npm.cmd" set "NPM_BIN=%NODE_DIR%npm.cmd"
+if not defined NPM_BIN set "NPM_BIN=npm"
+
+REM Verify ws and node-datachannel load cleanly before proceeding; install automatically if missing or broken
+pushd "%VERTEX_DIR%"
+"%NODE_BIN%" -e "require('ws'); require('node-datachannel');" >nul 2>&1
+if %errorLevel% neq 0 (
+    echo [*] Installing low-latency WebSocket ^(ws^) + Direct WebRTC UDP P2P ^(node-datachannel^)...
+    call "%NPM_BIN%" install --no-save --no-audit --no-fund ws node-datachannel
+    "%NODE_BIN%" -e "require('ws'); require('node-datachannel');" >nul 2>&1
+    if %errorLevel% neq 0 (
+        echo [!] Retrying node-datachannel installation...
+        call "%NPM_BIN%" install --no-save --no-audit --no-fund --force ws node-datachannel
+    )
+    "%NODE_BIN%" -e "require('ws'); require('node-datachannel');" >nul 2>&1
+    if %errorLevel% equ 0 (
+        echo [OK] ws and node-datachannel installed and verified! Direct WebRTC UDP P2P enabled.
+    ) else (
+        echo [!] Warning: node-datachannel could not be verified. Agent will fall back to Dual WebSocket.
+    )
+) else (
+    echo [OK] ws and node-datachannel already installed and verified.
 )
+popd
 
 echo.
 echo ===============================================================================
