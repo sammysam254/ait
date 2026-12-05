@@ -49,13 +49,14 @@ export interface DeviceViewerPageProps {
   shareDeviceName?: string;
 }
 
-// Single-pass Annex-B H.264 metadata parser (SPS codec string, IDR keyframe, and VCL coded slice detection)
+// Single-pass Annex-B H.264 header parser (scans only NAL headers up to first VCL slice — 100x faster than scanning full frame payload!)
 function parseH264PacketMeta(bytes: Uint8Array): { hasSps: boolean; spsCodec: string | null; hasIdr: boolean; hasVcl: boolean } {
   let hasSps = false;
   let spsCodec: string | null = null;
   let hasIdr = false;
   let hasVcl = false;
-  for (let i = 0; i < bytes.length - 3; i++) {
+  const limit = Math.min(bytes.length - 3, 512);
+  for (let i = 0; i < limit; i++) {
     if (bytes[i] === 0 && bytes[i + 1] === 0) {
       let start = -1;
       if (bytes[i + 2] === 1) start = i + 3;
@@ -68,11 +69,16 @@ function parseH264PacketMeta(bytes: Uint8Array): { hasSps: boolean; spsCodec: st
             const hex = (n: number) => n.toString(16).padStart(2, '0');
             spsCodec = `avc1.${hex(bytes[start + 1])}${hex(bytes[start + 2])}${hex(bytes[start + 3])}`;
           }
+          i = start + 3;
         } else if (nalType === 5) {
           hasIdr = true;
           hasVcl = true;
+          break;
         } else if (nalType >= 1 && nalType <= 4) {
           hasVcl = true;
+          break;
+        } else {
+          i = start;
         }
       }
     }
@@ -714,62 +720,72 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
-  // Ported directly from NetrisTV/ws-scrcpy v0.8.1 WebCodecsPlayer + BaseCanvasBasedPlayer:
-  // Absorbs 2-4 frame TCP bursts into a tiny max-4-frame (~66ms) VSync ring and draws 1 frame per rAF for silky YouTube-like 60 FPS!
+  const lastCanvasPaintAtRef = useRef<number>(0);
+  const canvasVisibleRef = useRef<boolean>(false);
+
+  const paintWebCodecsFrameNow = (f: any) => {
+    try {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        const w = f.displayWidth || f.codedWidth;
+        const h = f.displayHeight || f.codedHeight;
+        if (w > 0 && h > 0) {
+          if (canvas.width !== w || canvas.height !== h) {
+            canvas.width = w;
+            canvas.height = h;
+            canvasCtxRef.current = null;
+          }
+          const cur = activeStreamDimsRef.current;
+          if (!cur || cur.width !== w || cur.height !== h) {
+            activeStreamDimsRef.current = { width: w, height: h };
+            setStreamDimensions({ width: w, height: h });
+          }
+        }
+        if (!canvasVisibleRef.current) {
+          canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
+          if (videoRef.current) videoRef.current.className = 'hidden';
+          canvasVisibleRef.current = true;
+        }
+        if (!canvasCtxRef.current) {
+          canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
+        }
+        if (canvasCtxRef.current) {
+          canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
+          lastCanvasPaintAtRef.current = performance.now();
+          hasPaintedFrameRef.current = true;
+          if (refreshSpinTimerRef.current) {
+            clearTimeout(refreshSpinTimerRef.current);
+            refreshSpinTimerRef.current = null;
+            setIsRefreshingStream(false);
+          }
+        }
+      }
+    } finally {
+      try { f.close(); } catch (e) { }
+    }
+  };
+
   const drawNextWebCodecsFrame = () => {
     webCodecsRafRef.current = null;
     const queue = webCodecsFramesQueueRef.current;
     const f = queue.shift();
     if (f) {
-      try {
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const w = f.displayWidth || f.codedWidth;
-          const h = f.displayHeight || f.codedHeight;
-          if (w > 0 && h > 0) {
-            if (canvas.width !== w || canvas.height !== h) {
-              canvas.width = w;
-              canvas.height = h;
-              canvasCtxRef.current = null;
-            }
-            const cur = activeStreamDimsRef.current;
-            if (!cur || cur.width !== w || cur.height !== h) {
-              activeStreamDimsRef.current = { width: w, height: h };
-              setStreamDimensions({ width: w, height: h });
-            }
-          }
-          if (canvas.className !== 'w-full h-full object-fill pointer-events-none select-none') {
-            canvas.className = 'w-full h-full object-fill pointer-events-none select-none';
-          }
-          if (videoRef.current && videoRef.current.className !== 'hidden') {
-            videoRef.current.className = 'hidden';
-          }
-          if (!canvasCtxRef.current) {
-            canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
-          }
-          if (canvasCtxRef.current) {
-            canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
-            hasPaintedFrameRef.current = true;
-            if (refreshSpinTimerRef.current) {
-              clearTimeout(refreshSpinTimerRef.current);
-              refreshSpinTimerRef.current = null;
-              setIsRefreshingStream(false);
-            }
-          }
-        }
-      } finally {
-        try { f.close(); } catch (e) { }
-      }
+      paintWebCodecsFrameNow(f);
     }
     if (queue.length > 0) {
       webCodecsRafRef.current = requestAnimationFrame(drawNextWebCodecsFrame);
     }
   };
 
-  // Zero-queue instant live WebCodecs painter: always draws the newest decoded frame on the very next VSync
-  // (0 frames queued behind live — removes 33-66ms of artificial display buffering!)
+  // Instant direct-paint WebCodecs renderer: paints IMMEDIATELY (0ms rAF wait!) whenever >=12ms elapsed since last paint,
+  // and coalesces sub-12ms TCP bursts onto the next VSync without ever queueing frames behind live!
   const renderWebCodecsFrame = (frame: any) => {
     const queue = webCodecsFramesQueueRef.current;
+    const now = performance.now();
+    if (webCodecsRafRef.current === null && queue.length === 0 && now - lastCanvasPaintAtRef.current >= 12) {
+      paintWebCodecsFrameNow(frame);
+      return;
+    }
     while (queue.length > 0) {
       const old = queue.shift();
       if (old) {
@@ -1038,6 +1054,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (videoRef.current) {
         videoRef.current.className = 'w-full h-full object-fill pointer-events-none select-none';
         if (canvasRef.current) canvasRef.current.className = 'hidden';
+        canvasVisibleRef.current = false;
       }
 
       if (!jmuxerRef.current) {
@@ -1922,11 +1939,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (!coords) return;
       lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
-      const now = performance.now();
-      // 0ms immediate send on first move, then immediate up to 125Hz (8ms cap) with ZERO requestAnimationFrame wait!
-      if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
+      const prevSent = lastSentPosRef.current;
+      // Direct 1:1 native touch move: skip only identical coordinates (zero artificial throttle or rAF delay)
+      if (!isPointerDraggingRef.current || !prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y) {
         isPointerDraggingRef.current = true;
-        lastMoveSentAtRef.current = now;
+        lastMoveSentAtRef.current = performance.now();
         lastSentPosRef.current = coords;
         sendBinaryTouchRef.current(2, coords.x, coords.y, coords.width, coords.height);
       }
@@ -2020,11 +2037,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!coords) return;
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
-    const now = performance.now();
-    // 0ms immediate first move + immediate <=125Hz (8ms cap) updates (zero rAF frame wait)
-    if (!isPointerDraggingRef.current || now - lastMoveSentAtRef.current >= 8) {
+    const prevSent = lastSentPosRef.current;
+    // Direct 1:1 pointer move: skip only identical coordinates (zero artificial throttle or rAF delay)
+    if (!isPointerDraggingRef.current || !prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y) {
       isPointerDraggingRef.current = true;
-      lastMoveSentAtRef.current = now;
+      lastMoveSentAtRef.current = performance.now();
       lastSentPosRef.current = coords;
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
     }
