@@ -230,6 +230,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('medium');
   const [isMuted, setIsMuted] = useState(true);
+  const isMutedRef = useRef(true);
+  isMutedRef.current = isMuted;
   const [transportMode, setTransportMode] = useState<'udp' | 'ws'>('ws');
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
@@ -417,6 +419,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (audioCtxRef.current && audioCtxRef.current.state === 'suspended') {
         await audioCtxRef.current.resume();
       }
+      isMutedRef.current = false;
       setIsMuted(false);
     } catch (e) { }
   };
@@ -451,6 +454,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   }, [isMuted, id]);
 
   const stopAudio = () => {
+    isMutedRef.current = true;
     setIsMuted(true);
     if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
       audioCtxRef.current.suspend().catch(() => { });
@@ -484,7 +488,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   // Decode raw PCM Int16 LE stereo 48kHz audio packets and transfer zero-copy to the AudioWorklet
   const playPcmAudio = (rawBytes: Uint8Array) => {
     try {
-      if (isMuted) return;
+      if (isMutedRef.current) return;
 
       // Only process audio if AudioContext has been activated by user gesture
       if (!audioCtxRef.current || audioCtxRef.current.state !== 'running') {
@@ -755,11 +759,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
+  // Zero-queue instant live WebCodecs painter: always draws the newest decoded frame on the very next VSync
+  // (0 frames queued behind live — removes 33-66ms of artificial display buffering!)
   const renderWebCodecsFrame = (frame: any) => {
     const queue = webCodecsFramesQueueRef.current;
-    // ws-scrcpy BaseCanvasBasedPlayer: cap stored decoded frames (~66ms max) so latency stays locked to live while absorbing TCP bursts smoothly
-    const maxStored = 4;
-    while (queue.length >= maxStored) {
+    while (queue.length > 0) {
       const old = queue.shift();
       if (old) {
         try { old.close(); } catch (e) { }
@@ -1381,7 +1385,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
         // Auto-detect live audio packet prefixed with 'AUD:' (0x41 0x55 0x44 0x3a)
         if (bytes.length > 4 && bytes[0] === 0x41 && bytes[1] === 0x55 && bytes[2] === 0x44 && bytes[3] === 0x3a) {
-          if (!isMuted) {
+          if (!isMutedRef.current) {
             playPcmAudio(bytes.subarray(4));
           }
           return;

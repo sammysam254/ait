@@ -711,10 +711,10 @@ function flushPendingBinaryRelease(serial, sock) {
   }
 }
 
-// Zero-delay binary touch fast-path with WAN TCP release de-bursting (eliminates Android VelocityTracker bounce-back on finger/mouse release)
+// Zero-delay binary touch fast-path with automatic ADB shell fallback if scrcpy control socket is unavailable
+const fallbackTouchStarts = new Map(); // serial -> { x, y, time }
+
 function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH) {
-  const sock = controlSockets.get(serial);
-  if (!sock || sock.destroyed) return;
   const dims = deviceDimensions.get(serial);
   const targetW = dims ? dims.width : (clientW || 720);
   const targetH = dims ? dims.height : (clientH || 1600);
@@ -723,6 +723,24 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
   const x = Math.max(0, Math.min(targetW, Math.round((rawX / cw) * targetW)));
   const y = Math.max(0, Math.min(targetH, Math.round((rawY / ch) * targetH)));
   const now = Date.now();
+
+  const sock = controlSockets.get(serial);
+  if (!sock || sock.destroyed) {
+    // Fallback so no device (e.g. Android 15 if scrcpy control socket drops) ever becomes completely uncontrollable
+    if (actionByte === 0) {
+      fallbackTouchStarts.set(serial, { x, y, time: now });
+    } else if (actionByte === 1) {
+      const start = fallbackTouchStarts.get(serial);
+      fallbackTouchStarts.delete(serial);
+      if (start && Math.hypot(x - start.x, y - start.y) > 18) {
+        const dur = Math.max(60, Math.min(300, now - start.time));
+        sendShellInput(serial, `input swipe ${start.x} ${start.y} ${x} ${y} ${dur}`);
+      } else {
+        sendShellInput(serial, `input tap ${x} ${y}`);
+      }
+    }
+    return;
+  }
 
   if (actionByte === 0) {
     flushPendingBinaryRelease(serial, sock);
@@ -733,16 +751,13 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: false });
     sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
   } else if (actionByte === 2) {
-    // Immediate 1:1 MOVE injection while holding (silky smooth live tracking)
+    // Immediate 1:1 MOVE injection (0ms)
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: true });
     sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
   } else if (actionByte === 1) {
-    // Immediate 0ms UP injection at exact settled drag position (zero setTimeout delay, zero backwards lift jitter)
-    const prev = lastTouchState.get(serial);
-    const upX = (prev && prev.moved) ? prev.x : x;
-    const upY = (prev && prev.moved) ? prev.y : y;
-    lastTouchState.set(serial, { isDown: false, x: upX, y: upY, width: targetW, height: targetH, time: now, moved: false });
-    sendScrcpyTouch(sock, 1, upX, upY, targetW, targetH, serial);
+    // Immediate 0ms UP injection at exact release coordinates
+    lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now, moved: false });
+    sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
   }
 }
 
@@ -1339,7 +1354,7 @@ function connectWebSocket() {
                     ? Buffer.from(event.data)
                     : (ArrayBuffer.isView(event.data) ? Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength) : null));
                 if (rawBuf && rawBuf.length === 48 && rawBuf[36] === 0x54 && rawBuf[37] === 0x43) {
-                  const devId = rawBuf.subarray(0, 36).toString('ascii');
+                  const devId = rawBuf.subarray(0, 36).toString('ascii').trim();
                   const targetSerial = deviceIdToSerial.get(devId) || registeredDevices.get(devId) || '';
                   if (targetSerial) {
                     handleFastBinaryTouch(
@@ -1441,7 +1456,7 @@ function connectWebSocket() {
               ? Buffer.from(event.data)
               : (ArrayBuffer.isView(event.data) ? Buffer.from(event.data.buffer, event.data.byteOffset, event.data.byteLength) : null));
           if (rawBuf && rawBuf.length === 48 && rawBuf[36] === 0x54 && rawBuf[37] === 0x43) {
-            const devId = rawBuf.subarray(0, 36).toString('ascii');
+            const devId = rawBuf.subarray(0, 36).toString('ascii').trim();
             const targetSerial = deviceIdToSerial.get(devId) || registeredDevices.get(devId) || '';
             if (targetSerial) {
               handleFastBinaryTouch(
@@ -1846,7 +1861,8 @@ function startStream(deviceId, targetSerial) {
       if (audioScid) {
         execFile(adbPath, ['-s', serial, 'reverse', '--remove', `localabstract:scrcpy_${audioScid}`], () => {});
       }
-      // Purge random binary on stream teardown
+      // Purge random binary on stream teardown and clear push cache so next start always re-pushes cleanly
+      pushedStealthJars.delete(serial);
       execFile(adbPath, ['-s', serial, 'shell', `rm -f ${remoteJarPath} 2>/dev/null || true`], () => {});
     },
     ensureAudio: () => {
@@ -2006,7 +2022,7 @@ function startStream(deviceId, targetSerial) {
 
     function flushAudio() {
       if (audioBatch.length === 0) return;
-      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 16 * 1024) {
+      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 128 * 1024) {
         const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
         if (targetDevId) {
           try {
@@ -2102,6 +2118,10 @@ function startStream(deviceId, targetSerial) {
           controlSock = sock;
           controlSockets.set(serial, sock);
           if (deviceId) controlSockets.set(deviceId, sock);
+          sock.on('close', () => {
+            if (controlSockets.get(serial) === sock) controlSockets.delete(serial);
+            if (deviceId && controlSockets.get(deviceId) === sock) controlSockets.delete(deviceId);
+          });
           console.log(`[StreamBridge] 🎮 Control channel active for ${serial} (Device ID: ${deviceId})`);
         }
       });
