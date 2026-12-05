@@ -363,6 +363,22 @@ export class SubscriptionService {
    * The backend converts the figure to KES sub-units for Paystack.
    */
   public static readonly USD_TO_KES_RATE = 134;
+  private static pendingReferences: Map<string, { organizationId: string; plan: 'starter' | 'enterprise'; email: string; createdAt: number }> = new Map();
+
+  static lookupPendingReference(reference: string) {
+    return this.pendingReferences.get(reference);
+  }
+
+  static findOrgIdByEmail(email?: string): string | undefined {
+    if (!email) return undefined;
+    const norm = email.toLowerCase().trim();
+    const profile = Array.from(inMemoryDb.profiles.values()).find(p => p.email.toLowerCase().trim() === norm);
+    if (profile) {
+      const org = Array.from(inMemoryDb.organizations.values()).find(o => o.owner_id === profile.id);
+      if (org) return org.id;
+    }
+    return undefined;
+  }
 
   /**
    * Initializes a Paystack in-app payment transaction reference
@@ -377,6 +393,13 @@ export class SubscriptionService {
     const amountKes = Math.round(amountUsd * this.USD_TO_KES_RATE);
     const amountCents = Math.round(amountKes * 100); // Paystack takes currency sub-units (1 KES = 100 cents)
     const reference = `VTX_${plan.toUpperCase()}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+
+    this.pendingReferences.set(reference, { organizationId, plan, email: userEmail, createdAt: Date.now() });
+    // Prune stale pending references (>24h)
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    for (const [k, v] of this.pendingReferences.entries()) {
+      if (v.createdAt < cutoff) this.pendingReferences.delete(k);
+    }
 
     return {
       reference,
@@ -402,6 +425,12 @@ export class SubscriptionService {
     const org = inMemoryDb.organizations.get(organizationId);
     if (!org) {
       return { success: false, error: 'Organization not found.' };
+    }
+
+    // Idempotency: if this exact reference was already confirmed (e.g. webhook + frontend callback race), return success immediately without double-crediting
+    if (org.last_payment_reference === reference && org.subscription_status === 'active') {
+      this.pendingReferences.delete(reference);
+      return { success: true, organization: org };
     }
 
     try {
@@ -440,7 +469,9 @@ export class SubscriptionService {
       const expectedUsdCents = Math.round(expectedUsd * 100);
 
       const paidAmount = txData.amount || 0;
-      if (paidAmount < expectedKesCents && paidAmount < expectedUsdCents) {
+      const minKesCents = Math.floor(expectedKesCents * 0.98);
+      const minUsdCents = Math.floor(expectedUsdCents * 0.98);
+      if (paidAmount < minKesCents && paidAmount < minUsdCents) {
         return {
           success: false,
           error: `Paid amount (${paidAmount}) is less than the required subscription amount.`,
@@ -486,8 +517,9 @@ export class SubscriptionService {
         created_at: now.toISOString(),
       });
 
-      inMemoryDb.save();
-      console.log(`[SubscriptionService] Paystack payment confirmed for org ${org.name} (${expectedPlan}). Sub active until ${org.current_period_end}`);
+      this.pendingReferences.delete(reference);
+      inMemoryDb.flushSync();
+      console.log(`[SubscriptionService] ✅ Paystack payment confirmed & persisted for org ${org.name} (${expectedPlan}, ref=${reference}). Sub active until ${org.current_period_end}`);
 
       return { success: true, organization: org };
     } catch (err: any) {

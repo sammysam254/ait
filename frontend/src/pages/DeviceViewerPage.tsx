@@ -472,6 +472,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           }
           webCodecsFramesQueueRef.current = [];
         }
+        if (status === 'subscription-expired') {
+          connectStream();
+          return;
+        }
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           const currentDeviceId = activeDeviceIdRef.current || id;
           wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
@@ -480,7 +484,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [isMuted, id]);
+  }, [isMuted, id, status]);
 
   const stopAudio = () => {
     userMutedManuallyRef.current = true;

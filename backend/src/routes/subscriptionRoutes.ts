@@ -99,18 +99,32 @@ router.post('/verify-paystack', authenticate, async (req: Request, res: Response
 
 // POST /api/subscription/paystack-webhook - Webhook listener for Paystack charge events
 router.post('/paystack-webhook', async (req: Request, res: Response) => {
-  const event = req.body;
-  if (event && event.event === 'charge.success') {
-    const data = event.data;
-    const reference = data.reference;
-    // Extract metadata
-    const orgId = data.metadata?.organization_id;
-    // 100 USD * 134 KES * 100 = 1,340,000 KES cents (or 10,000 USD cents)
-    const plan = data.metadata?.plan || (data.amount >= 1340000 || (data.currency === 'USD' && data.amount >= 10000) ? 'enterprise' : 'starter');
+  try {
+    const event = req.body;
+    if (event && event.event === 'charge.success' && event.data) {
+      const data = event.data;
+      const reference = data.reference;
+      const pending = reference ? SubscriptionService.lookupPendingReference(reference) : undefined;
+      const orgId =
+        data.metadata?.organization_id ||
+        pending?.organizationId ||
+        SubscriptionService.findOrgIdByEmail(data.customer?.email);
+      const inferredPlan: 'starter' | 'enterprise' =
+        data.metadata?.plan === 'enterprise' || pending?.plan === 'enterprise' ||
+        (reference && String(reference).includes('_ENTERPRISE_')) ||
+        data.amount >= 1340000 || (data.currency === 'USD' && data.amount >= 10000)
+          ? 'enterprise'
+          : 'starter';
 
-    if (orgId && reference) {
-      await SubscriptionService.verifyPaystackPayment(orgId, 'system_webhook', reference, plan);
+      if (orgId && reference) {
+        const result = await SubscriptionService.verifyPaystackPayment(orgId, 'system_webhook', reference, inferredPlan);
+        console.log(`[PaystackWebhook] ref=${reference} org=${orgId} plan=${inferredPlan} verified=${result.success}${result.error ? ' err=' + result.error : ''}`);
+      } else {
+        console.warn(`[PaystackWebhook] Could not resolve organization for charge.success ref=${reference} email=${data.customer?.email}`);
+      }
     }
+  } catch (err: any) {
+    console.error('[PaystackWebhook] Error processing webhook:', err.message);
   }
 
   return res.status(200).send('OK');

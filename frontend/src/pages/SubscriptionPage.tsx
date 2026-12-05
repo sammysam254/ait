@@ -94,25 +94,60 @@ export const SubscriptionPage: React.FC = () => {
     }
   };
 
-  const handlePaymentSuccess = async (response: any, plan: 'starter' | 'enterprise') => {
+  const verifyReferenceWithRetries = async (reference: string, plan: 'starter' | 'enterprise', maxAttempts = 4, silentIfUnpaid = false) => {
     setActionLoading('verifying');
-    try {
-      // Confirm deposit with backend & verify via Paystack API
-      const verifyRes = await ApiService.verifyPaystackPayment(response.reference, plan);
-      if (verifyRes.success) {
-        setSubData(verifyRes.status);
-        setFeedback({
-          type: 'success',
-          message: `✅ Payment verified successfully! Your ${plan.toUpperCase()} subscription is active. All streams are unlocked.`,
-        });
-      } else {
-        setFeedback({ type: 'error', message: verifyRes.message || 'Payment verification failed.' });
+    let lastError = 'Payment verification failed.';
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const verifyRes = await ApiService.verifyPaystackPayment(reference, plan);
+        if (verifyRes.success) {
+          try { localStorage.removeItem('vtx_pending_paystack'); } catch (e) { }
+          setSubData(verifyRes.status);
+          setFeedback({
+            type: 'success',
+            message: `✅ Payment confirmed! Your ${plan.toUpperCase()} subscription is active for 30 days and all device streams are unlocked immediately.`,
+          });
+          setActionLoading(null);
+          return true;
+        }
+        lastError = verifyRes.message || lastError;
+      } catch (vErr: any) {
+        lastError = vErr.message || lastError;
       }
-    } catch (vErr: any) {
-      setFeedback({ type: 'error', message: vErr.message || 'Failed to verify payment with server.' });
-    } finally {
-      setActionLoading(null);
+      if (attempt < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
     }
+    if (!silentIfUnpaid) {
+      setFeedback({ type: 'error', message: lastError });
+    }
+    setActionLoading(null);
+    return false;
+  };
+
+  // Auto-verify any pending Paystack payment saved in localStorage (e.g. if user closed/reloaded after M-Pesa PIN)
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('vtx_pending_paystack');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed?.reference && (parsed.plan === 'starter' || parsed.plan === 'enterprise') && Date.now() - (parsed.ts || 0) < 3600 * 1000) {
+          verifyReferenceWithRetries(parsed.reference, parsed.plan, 2, true);
+        } else {
+          localStorage.removeItem('vtx_pending_paystack');
+        }
+      }
+    } catch (e) { }
+  }, []);
+
+  const handlePaymentSuccess = async (response: any, plan: 'starter' | 'enterprise') => {
+    const ref = response?.reference || response?.trxref;
+    if (!ref) {
+      setFeedback({ type: 'error', message: 'Missing transaction reference from Paystack.' });
+      setActionLoading(null);
+      return;
+    }
+    await verifyReferenceWithRetries(ref, plan, 4, false);
   };
 
   const handlePaystackPayment = async (plan: 'starter' | 'enterprise') => {
@@ -122,6 +157,11 @@ export const SubscriptionPage: React.FC = () => {
       // 1. Initialize Paystack reference from backend
       const initData = await ApiService.initializePaystack(plan);
 
+      // Persist pending reference so even if M-Pesa confirms after modal close or reload, it auto-verifies & unlocks immediately
+      try {
+        localStorage.setItem('vtx_pending_paystack', JSON.stringify({ reference: initData.reference, plan, ts: Date.now() }));
+      } catch (e) { }
+
       // Verify Paystack inline script is available
       if (!window.PaystackPop) {
         throw new Error('Paystack payment gateway is loading. Please retry in 3 seconds.');
@@ -129,8 +169,8 @@ export const SubscriptionPage: React.FC = () => {
 
       const paystackKey = initData.publicKey || (import.meta.env.VITE_PAYSTACK_PUBLIC_KEY as string) || (typeof atob !== 'undefined' ? atob('cGtfbGl2ZV81NThlMWVkODExNGM2M2MwOWIxMzViMTUyMzQ0M2VjZmZmYjYwNTI0') : '');
 
+      let callbackFired = false;
       // 2. Open Paystack Inline Checkout Modal inside the web app (never redirecting outside!)
-      // Note: callback must be a standard synchronous function reference for Paystack's validation
       const handler = window.PaystackPop.setup({
         key: paystackKey,
         publicKey: paystackKey,
@@ -147,10 +187,16 @@ export const SubscriptionPage: React.FC = () => {
           ],
         },
         callback: function (response: any) {
+          callbackFired = true;
           handlePaymentSuccess(response, plan);
         },
         onClose: function () {
-          setActionLoading(null);
+          if (!callbackFired && initData.reference) {
+            // User may have closed the modal right after completing M-Pesa PIN — verify automatically in background!
+            verifyReferenceWithRetries(initData.reference, plan, 3, true);
+          } else {
+            setActionLoading(null);
+          }
         },
       });
 
