@@ -748,7 +748,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           canvasVisibleRef.current = true;
         }
         if (!canvasCtxRef.current) {
-          canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
+          const isTouchOnly = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+          canvasCtxRef.current = canvas.getContext('2d', isTouchOnly ? { alpha: false } : { alpha: false, desynchronized: true });
         }
         if (canvasCtxRef.current) {
           canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
@@ -1940,11 +1941,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (!coords) return;
       lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
+      const now = performance.now();
       const prevSent = lastSentPosRef.current;
-      // Direct 1:1 native touch move: skip only identical coordinates (zero artificial throttle or rAF delay)
-      if (!isPointerDraggingRef.current || !prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y) {
+      // 0ms immediate first move, then crisp 60Hz (16ms) cadence matching Android VSync so 120-240Hz touchscreens never flood TCP/InputDispatcher
+      if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 16 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
         isPointerDraggingRef.current = true;
-        lastMoveSentAtRef.current = performance.now();
+        lastMoveSentAtRef.current = now;
         lastSentPosRef.current = coords;
         sendBinaryTouchRef.current(2, coords.x, coords.y, coords.width, coords.height);
       }
@@ -1960,7 +1962,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
       if (canControlRef.current && pointerDownPosRef.current) {
         const wasDragging = isPointerDraggingRef.current;
-        const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        const releaseCoords = touch ? getDeviceCoordsRef.current(touch.clientX, touch.clientY) : null;
+        const fallbackPos = releaseCoords || lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
         releaseGestureSmoothlyRef.current(wasDragging, fallbackPos);
       }
 
@@ -2038,11 +2041,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     if (!coords) return;
     lastKnownPosRef.current = { x: coords.x, y: coords.y };
 
+    const now = performance.now();
     const prevSent = lastSentPosRef.current;
-    // Direct 1:1 pointer move: skip only identical coordinates (zero artificial throttle or rAF delay)
-    if (!isPointerDraggingRef.current || !prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y) {
+    // 0ms immediate first move, then crisp 60Hz (16ms) cadence matching Android VSync so high-DPI mice never flood TCP/InputDispatcher
+    if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 16 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
       isPointerDraggingRef.current = true;
-      lastMoveSentAtRef.current = performance.now();
+      lastMoveSentAtRef.current = now;
       lastSentPosRef.current = coords;
       sendBinaryTouch(2, coords.x, coords.y, coords.width, coords.height);
     }
@@ -2064,7 +2068,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     } catch (err) { }
 
     const wasDragging = isPointerDraggingRef.current;
-    const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+    const releaseCoords = getDeviceCoords(e.clientX, e.clientY);
+    const fallbackPos = releaseCoords || lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
     releaseGestureSmoothly(wasDragging, fallbackPos);
 
     activePointerIdRef.current = null;
