@@ -475,6 +475,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const toggleAudio = () => {
     if (isMuted) {
+      isMutedRef.current = false;
       startAudio();
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         const currentDeviceId = activeDeviceIdRef.current || id;

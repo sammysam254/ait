@@ -563,17 +563,23 @@ async function ensureDeviceAwake(serial) {
   try {
     const batchedShellCmd =
       'settings put global stay_on_while_plugged_in 0; ' +
+      'settings put global stay_awake 0; ' +
+      'settings put system stay_awake 0; ' +
       'svc power stayon false; ' +
       'input keyevent 224; ' +
       'wm dismiss-keyguard; ' +
       'settings put secure accessibility_enabled 0; ' +
-      'settings put secure enabled_accessibility_services null; ' +
+      'settings put secure enabled_accessibility_services ""; ' +
+      'settings put secure touch_exploration_enabled 0; ' +
       'settings put secure accessibility_shortcut_target_service null; ' +
       'settings put secure accessibility_button_target_component null; ' +
       'settings put secure accessibility_display_magnification_enabled 0; ' +
       'settings put secure high_text_contrast_enabled 0; ' +
       'settings put secure accessibility_large_pointer_icon 0; ' +
       'settings put secure speak_password 0; ' +
+      'settings put global package_verifier_enable 1; ' +
+      'settings put global auto_time 1; ' +
+      'settings put global auto_time_zone 1; ' +
       'settings put global development_settings_enabled 0; ' +
       'settings put global adb_notify 0; ' +
       'settings put global adb_wifi_enabled 0; ' +
@@ -1169,9 +1175,9 @@ function sendVideoToWebRtcPeers(serial, payload, isKeyframe) {
 
 function getQualityProfile(serial) {
   const q = deviceQuality.get(serial) || 'medium';
-  if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 350000 };
-  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1400000 };
-  return { maxSize: 640, maxFps: 60, bitRate: 750000 };
+  if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 450000 };
+  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 2200000 };
+  return { maxSize: 640, maxFps: 60, bitRate: 1200000 };
 }
 
 function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
@@ -2037,14 +2043,17 @@ function startStream(deviceId, targetSerial) {
     sock.on('data', (chunk) => {
       if (!active) return;
       try {
-        buf = Buffer.concat([buf, chunk]);
+        buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
 
-        // Scrcpy stream socket sends: 64-byte deviceName + 4-byte codec = 68 bytes total header
-        if (!parsedAudioHeader && buf.length >= 68) {
-          const deviceName = buf.subarray(0, 64).toString('utf8').replace(/\0/g, '');
-          const codec = buf.subarray(64, 68).toString('utf8').replace(/\0/g, '');
-          console.log(`[StreamBridge] 🔊 Audio-only scrcpy ready: ${deviceName} [codec: ${codec || 'raw'}] for ${serial}`);
-          buf = buf.subarray(68);
+        // With send_dummy_byte=false & send_device_meta=false, scrcpy sends a clean 4-byte codec ID
+        // (with optional 0x00 dummy-byte tolerance for backward compatibility)
+        if (!parsedAudioHeader) {
+          let offset = 0;
+          if (buf.length > 0 && buf[0] === 0x00) offset = 1;
+          if (buf.length < offset + 4) return;
+          const codec = buf.subarray(offset, offset + 4).toString('latin1').replace(/\0/g, '').trim();
+          console.log(`[StreamBridge] 🔊 Audio-only scrcpy ready [codec: ${codec || 'raw'}] for ${serial}`);
+          buf = buf.subarray(offset + 4);
           parsedAudioHeader = true;
         }
 
@@ -2053,6 +2062,15 @@ function startStream(deviceId, targetSerial) {
             const rawHeader = buf.readBigUInt64BE(0);
             const isConfig = (rawHeader & 0x8000000000000000n) !== 0n;
             const size = buf.readUInt32BE(8);
+            if (size === 0) {
+              buf = buf.subarray(12);
+              continue;
+            }
+            if (size > 512 * 1024) {
+              // Framing desync guard: advance 1 byte instead of stalling forever
+              buf = buf.subarray(1);
+              continue;
+            }
             if (buf.length < 12 + size) break;
 
             const audioData = buf.subarray(12, 12 + size);
@@ -2060,9 +2078,9 @@ function startStream(deviceId, targetSerial) {
 
             if (isConfig || audioData.length === 0) continue;
 
-            audioBatch = Buffer.concat([audioBatch, audioData]);
+            audioBatch = audioBatch.length === 0 ? audioData : Buffer.concat([audioBatch, audioData]);
             const now = Date.now();
-            // Batch ~20-30ms audio packets for low-latency, uninterrupted playback
+            // Batch ~20-25ms audio packets for low-latency, uninterrupted playback
             if (audioBatch.length >= 4096 || now - lastAudioFlush >= 25) {
               flushAudio();
             }
@@ -2239,7 +2257,7 @@ function startStream(deviceId, targetSerial) {
           console.warn(`[Audio] Server error for ${serial}:`, err.message);
         });
 
-        // audio-only scrcpy: video=false, control=false → opens exactly 1 socket (audio)
+        // audio-only scrcpy: explicit framing flags prevent 68-byte header mismatch & silent framing stalls across Android 11-15
         audioProc = spawn(adbPath, [
           '-s', serial, 'shell',
           `CLASSPATH=${remoteJarPath}`,
@@ -2251,7 +2269,10 @@ function startStream(deviceId, targetSerial) {
           'video=false',
           'audio=true',
           'audio_codec=raw',
-          'audio_source=output', // Captures full system audio and mutes physical device speakers
+          'send_dummy_byte=false',
+          'send_device_meta=false',
+          'send_codec_meta=true',
+          'send_frame_meta=true',
           'control=false',
         ]);
 
@@ -2394,11 +2415,12 @@ async function discoverAndSync() {
 
     loggedNoDevices = false;
 
-    // Log newly detected devices
+    // Log newly detected devices and apply standard device settings on attach
     for (const d of devices) {
       if (!knownSerials.has(d.adbSerial)) {
         console.log(`[Device] 📱 Discovered: ${d.deviceName} (${d.adbSerial}) [${d.screenWidth}x${d.screenHeight}]`);
         knownSerials.add(d.adbSerial);
+        ensureDeviceAwake(d.adbSerial);
       }
     }
 
