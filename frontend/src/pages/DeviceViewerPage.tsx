@@ -238,6 +238,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [isMuted, setIsMuted] = useState(true);
   const isMutedRef = useRef(true);
   isMutedRef.current = isMuted;
+  const userMutedManuallyRef = useRef(false);
   const [transportMode, setTransportMode] = useState<'udp' | 'ws'>('ws');
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
@@ -305,21 +306,26 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const lastWheelTimeRef = useRef<number>(0);
   const initialLiveJumpRef = useRef<boolean>(false);
 
-  // High-performance real-time AudioWorklet ring buffer running on the dedicated audio thread
+  // High-performance real-time AudioWorklet ring buffer with 2-block (~40ms) jitter cushion + pop-free fade-out
   const PCM_WORKLET_CODE = `
     class PcmWorkletProcessor extends AudioWorkletProcessor {
       constructor() {
         super();
         this._queue = [];
+        this._primed = false;
+        this._lastSample = [0, 0];
         this.port.onmessage = (e) => {
-          if (this._queue.length > 15) {
-            this._queue.splice(0, 5);
+          if (this._queue.length > 12) {
+            this._queue.splice(0, this._queue.length - 4);
           }
           this._queue.push({
             channels: e.data.channels,
             numFrames: e.data.numFrames,
             offset: 0
           });
+          if (!this._primed && this._queue.length >= 2) {
+            this._primed = true;
+          }
         };
       }
 
@@ -328,8 +334,13 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         if (!output || !output.length) return true;
         const frameCount = output[0].length;
         const outChannels = output.length;
-        let written = 0;
 
+        if (!this._primed) {
+          for (let ch = 0; ch < outChannels; ch++) output[ch].fill(0);
+          return true;
+        }
+
+        let written = 0;
         while (written < frameCount && this._queue.length > 0) {
           const block = this._queue[0];
           const remaining = block.numFrames - block.offset;
@@ -338,6 +349,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           for (let ch = 0; ch < outChannels; ch++) {
             const src = ch < block.channels.length ? block.channels[ch] : block.channels[0];
             output[ch].set(src.subarray(block.offset, block.offset + toWrite), written);
+            this._lastSample[ch] = src[block.offset + toWrite - 1] || 0;
           }
 
           written += toWrite;
@@ -349,8 +361,17 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         }
 
         if (written < frameCount) {
+          // Smooth exponential decay instead of hard cut to 0 (eliminates audible clicks/pops on WAN jitter)
           for (let ch = 0; ch < outChannels; ch++) {
-            output[ch].fill(0, written);
+            let s = this._lastSample[ch] || 0;
+            for (let i = written; i < frameCount; i++) {
+              s *= 0.85;
+              output[ch][i] = s;
+            }
+            this._lastSample[ch] = s;
+          }
+          if (this._queue.length === 0) {
+            this._primed = false;
           }
         }
 
@@ -462,6 +483,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   }, [isMuted, id]);
 
   const stopAudio = () => {
+    userMutedManuallyRef.current = true;
     isMutedRef.current = true;
     setIsMuted(true);
     if (audioCtxRef.current && audioCtxRef.current.state === 'running') {
@@ -473,18 +495,41 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
+  const enableLiveAudio = () => {
+    userMutedManuallyRef.current = false;
+    isMutedRef.current = false;
+    startAudio();
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const currentDeviceId = activeDeviceIdRef.current || id;
+      try { wsRef.current.send(JSON.stringify({ type: 'set-audio', deviceId: currentDeviceId, enabled: true })); } catch (e) { }
+    }
+  };
+
   const toggleAudio = () => {
-    if (isMuted) {
-      isMutedRef.current = false;
-      startAudio();
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        const currentDeviceId = activeDeviceIdRef.current || id;
-        try { wsRef.current.send(JSON.stringify({ type: 'set-audio', deviceId: currentDeviceId, enabled: true })); } catch (e) { }
-      }
+    if (isMutedRef.current) {
+      enableLiveAudio();
     } else {
       stopAudio();
     }
   };
+
+  // Auto-unlock clear live phone audio immediately on the user's very first tap/click/key gesture
+  // (unless the user explicitly clicked Mute)
+  useEffect(() => {
+    const unlockAudioOnce = () => {
+      if (!userMutedManuallyRef.current && isMutedRef.current) {
+        enableLiveAudio();
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
+    window.addEventListener('touchstart', unlockAudioOnce, { passive: true });
+    window.addEventListener('keydown', unlockAudioOnce, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudioOnce);
+      window.removeEventListener('touchstart', unlockAudioOnce);
+      window.removeEventListener('keydown', unlockAudioOnce);
+    };
+  }, [id]);
 
   const handleQualityChange = (q: 'high' | 'medium' | 'low') => {
     setQuality(q);
@@ -1273,6 +1318,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       // Actively request streaming frame feed from the agent
       const reqId = activeDeviceIdRef.current || id;
       ws.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
+      if (!userMutedManuallyRef.current && !isMutedRef.current) {
+        try { ws.send(JSON.stringify({ type: 'set-audio', deviceId: reqId, enabled: true })); } catch (e) { }
+      }
       // Negotiate direct UDP P2P WebRTC in background (0ms startup wait!) + retry once at 10s if agent was installing WebRTC
       startWebRtcPeer();
       setTimeout(() => {
@@ -1786,7 +1834,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       };
 
       // Gentle proportional wheel scroll (scrcpy positive = up, negative = down)
-      const scrollStep = Math.max(-48, Math.min(48, Math.round(-e.deltaY * 0.25)));
+      const scrollStep = Math.max(-32, Math.min(32, Math.round(-e.deltaY * 0.2)));
       if (scrollStep === 0) return;
       sendInput('scroll', {
         x: coords.x,
@@ -1943,8 +1991,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
       const now = performance.now();
       const prevSent = lastSentPosRef.current;
-      // 0ms immediate first move, then crisp 60Hz (16ms) cadence matching Android VSync so 120-240Hz touchscreens never flood TCP/InputDispatcher
-      if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 16 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
+      // 0ms immediate first move, then steady 50Hz (20ms) cadence so swipes feel smooth, natural, and never rocket-fast
+      if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 20 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
         isPointerDraggingRef.current = true;
         lastMoveSentAtRef.current = now;
         lastSentPosRef.current = coords;
@@ -1962,8 +2010,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
       if (canControlRef.current && pointerDownPosRef.current) {
         const wasDragging = isPointerDraggingRef.current;
-        const releaseCoords = touch ? getDeviceCoordsRef.current(touch.clientX, touch.clientY) : null;
-        const fallbackPos = releaseCoords || lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        // Release at exact settled lastSentPosRef when dragging (prevents unpaced final jump -> overly fast fling)
+        const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
         releaseGestureSmoothlyRef.current(wasDragging, fallbackPos);
       }
 
@@ -2043,8 +2091,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     const now = performance.now();
     const prevSent = lastSentPosRef.current;
-    // 0ms immediate first move, then crisp 60Hz (16ms) cadence matching Android VSync so high-DPI mice never flood TCP/InputDispatcher
-    if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 16 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
+    // 0ms immediate first move, then steady 50Hz (20ms) cadence so swipes feel smooth, natural, and never rocket-fast
+    if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 20 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
       isPointerDraggingRef.current = true;
       lastMoveSentAtRef.current = now;
       lastSentPosRef.current = coords;
@@ -2068,8 +2116,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     } catch (err) { }
 
     const wasDragging = isPointerDraggingRef.current;
-    const releaseCoords = getDeviceCoords(e.clientX, e.clientY);
-    const fallbackPos = releaseCoords || lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+    // Release at exact settled lastSentPosRef when dragging (prevents unpaced final jump -> overly fast fling)
+    const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
     releaseGestureSmoothly(wasDragging, fallbackPos);
 
     activePointerIdRef.current = null;
