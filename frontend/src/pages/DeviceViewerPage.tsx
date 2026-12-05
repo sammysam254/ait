@@ -637,11 +637,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         created_at: new Date().toISOString(),
       });
       setCanControl(shareAllowControl ?? true);
-      const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsHost = import.meta.env.VITE_STREAM_WS_HOST || 'api-streams.vertext.online';
-      const defaultCloudUrl = `${wsProto}//${wsHost}/ws?token=${encodeURIComponent(shareSessionToken!)}&deviceId=${shareDeviceId}`;
-      fallbackStreamWsUrlRef.current = shareFallbackWsUrl || defaultCloudUrl;
-      connectStream(shareStreamWsUrl || defaultCloudUrl, shareSessionToken!, !!shareDirectHost);
+      if (shareStreamWsUrl) {
+        connectStream(shareStreamWsUrl, shareSessionToken!, true);
+      } else {
+        setStatus('offline');
+        setErrorMessage('Host PC direct streaming tunnel is offline. Please ask the device owner to start the Host Agent.');
+      }
     } else if (id) {
       activeDeviceIdRef.current = id;
       loadDevice(true);
@@ -698,21 +699,27 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       setPermissions(data.permissions);
       const allowCtrl = searchParams.get('control') !== 'false' && (data.permissions?.can_control ?? true);
       setCanControl(allowCtrl);
-      if (data.fallbackStreamWsUrl) {
-        fallbackStreamWsUrlRef.current = data.fallbackStreamWsUrl;
-      }
-      const streamUrlChanged = !!data.streamWsUrl && data.streamWsUrl !== activeStreamUrlRef.current;
       if (data.device && data.device.id) {
         const canonicalChanged = data.device.id !== activeDeviceIdRef.current;
         activeDeviceIdRef.current = data.device.id;
         if (data.device.id !== id) {
           window.history.replaceState(null, '', `/viewer/${data.device.id}${window.location.search}`);
         }
-        if (shouldConnectStream || canonicalChanged || streamUrlChanged || !wsRef.current || wsRef.current.readyState > WebSocket.OPEN) {
-          connectStream(data.streamWsUrl, data.streamToken, !!data.directHost);
+      }
+      // Strict Host-Direct Streaming: if Host PC tunnel is not live yet, wait & retry instead of falling back to Contabo Cloud WS
+      if (!data.streamWsUrl) {
+        setStatus('connecting');
+        if (isMountedRef.current && !reconnectTimerRef.current) {
+          reconnectTimerRef.current = setTimeout(() => {
+            reconnectTimerRef.current = null;
+            if (isMountedRef.current) loadDevice(true, 3);
+          }, 2500);
         }
-      } else if (shouldConnectStream || streamUrlChanged || !wsRef.current || wsRef.current.readyState > WebSocket.OPEN) {
-        connectStream(data.streamWsUrl, data.streamToken, !!data.directHost);
+        return;
+      }
+      const streamUrlChanged = data.streamWsUrl !== activeStreamUrlRef.current;
+      if (shouldConnectStream || streamUrlChanged || !wsRef.current || wsRef.current.readyState > WebSocket.OPEN) {
+        connectStream(data.streamWsUrl, data.streamToken, true);
       }
     } catch (e: any) {
       if (e.status === 402 || e.subscriptionExpired || (e.message && e.message.includes('Subscription'))) {
@@ -898,14 +905,20 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
     destroyWebRtc();
 
-    const currentDeviceId = activeDeviceIdRef.current || id || shareDeviceId;
-    const token = serverToken || (isPublicShare ? shareSessionToken : localStorage.getItem('vtx_token'));
-    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsHost = ApiService.getActiveWsHost();
-    const wsUrl = serverWsUrl || `${wsProto}//${wsHost}/ws?token=${encodeURIComponent(token || '')}&deviceId=${currentDeviceId}`;
-    const isDirectTunnel = isDirect || wsUrl.includes('.trycloudflare.com');
+    const wsUrl = serverWsUrl || activeStreamUrlRef.current;
+    if (!wsUrl) {
+      setStatus('connecting');
+      if (!isPublicShare && isMountedRef.current && !reconnectTimerRef.current) {
+        reconnectTimerRef.current = setTimeout(() => {
+          reconnectTimerRef.current = null;
+          if (isMountedRef.current) loadDevice(true);
+        }, 2000);
+      }
+      return;
+    }
+    const isDirectTunnel = true;
     activeStreamUrlRef.current = wsUrl;
-    setTransportMode(isDirectTunnel ? 'direct' : 'ws');
+    setTransportMode('direct');
 
     setStatus((prev) => (prev === 'connected' ? 'connected' : 'connecting'));
 
@@ -960,15 +973,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     let directConnectTimer: any = null;
     let wsOpened = false;
 
-    if (isDirectTunnel && fallbackStreamWsUrlRef.current) {
-      directConnectTimer = setTimeout(() => {
-        if (!wsOpened && isMountedRef.current && wsRef.current === ws) {
-          console.warn('[Viewer] Direct host tunnel timed out (6s) — falling back to Cloud WS relay.');
-          try { ws.onclose = null; ws.onerror = null; ws.close(); } catch (e) { }
-          connectStream(fallbackStreamWsUrlRef.current!, serverToken, false);
-        }
-      }, 6000);
-    }
+    if (directConnectTimer) { clearTimeout(directConnectTimer); directConnectTimer = null; }
 
     const lastFrameTimeRef = { current: performance.now() };
     let pingSentAt = 0;
@@ -1553,52 +1558,27 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (pingTimer) clearInterval(pingTimer);
       if (directConnectTimer) { clearTimeout(directConnectTimer); directConnectTimer = null; }
       if (ctrlReconnectTimer) { clearTimeout(ctrlReconnectTimer); ctrlReconnectTimer = null; }
-      console.warn(`[Viewer] WebSocket disconnected (code: ${event.code}). Auto-reconnecting...`);
-      // Automatic fallback from Direct Host Tunnel to Contabo Cloud WS if tunnel is unreachable or token rejected
-      if (isDirectTunnel && (!wsOpened || event.code === 4002 || event.code === 4004) && fallbackStreamWsUrlRef.current) {
-        console.warn('[Viewer] Direct host tunnel unavailable — falling back to Cloud WS relay.');
-        if (isMountedRef.current && !reconnectTimerRef.current) {
-          reconnectTimerRef.current = setTimeout(() => {
-            if (isMountedRef.current) {
-              connectStream(fallbackStreamWsUrlRef.current!, serverToken, false);
-            }
-          }, 300);
-        }
-        return;
-      }
-      if (event.code === 4003 || event.code === 4002) {
+      console.warn(`[Viewer] Host-Direct WebSocket disconnected (code: ${event.code}). Reconnecting strictly via Host Direct...`);
+      if (event.code === 4003 || (event.code === 4002 && isPublicShare)) {
         if (isPublicShare) {
           setStatus('error');
           setErrorMessage('ACCESS UNAVAILABLE\n\nThis device access link has been revoked or expired.\nThe device owner generated a new sharing link.\nPlease request the updated link from the device owner.');
           return;
         }
-        // Forbidden or Stale ID: re-sync device metadata from API instead of looping on invalid token
-        if (!isPublicShare && isMountedRef.current && !reconnectTimerRef.current) {
-          reconnectTimerRef.current = setTimeout(() => {
-            if (isMountedRef.current) {
-              loadDevice();
-            }
-          }, 1500);
-        }
-        return;
       }
       if (isMountedRef.current && !reconnectTimerRef.current) {
-        if (isDirectTunnel && !isPublicShare) {
-          // Re-fetch fresh direct tunnel URL from API in case Host PC restarted cloudflared
+        if (!isPublicShare) {
+          // Strictly re-fetch fresh Host-Direct tunnel URL from API (never fall back to Contabo Cloud WS)
           reconnectTimerRef.current = setTimeout(() => {
+            reconnectTimerRef.current = null;
             if (isMountedRef.current) loadDevice(true);
-          }, 1500);
-          return;
+          }, wsOpened ? 1500 : 2500);
+        } else {
+          reconnectTimerRef.current = setTimeout(() => {
+            reconnectTimerRef.current = null;
+            if (isMountedRef.current) connectStream(wsUrl, serverToken, true);
+          }, 2000);
         }
-        const fallbackHost = ApiService.getActiveWsHost();
-        const fallbackUrl = !wsOpened && wsUrl.includes('api-streams.vertext.online')
-          ? `${wsProto}//${fallbackHost}/ws?token=${encodeURIComponent(token || '')}&deviceId=${currentDeviceId}`
-          : serverWsUrl;
-        reconnectTimerRef.current = setTimeout(() => {
-          if (isMountedRef.current) {
-            connectStream(fallbackUrl, serverToken, isDirectTunnel && fallbackUrl === serverWsUrl);
-          }
-        }, !wsOpened && fallbackUrl !== serverWsUrl ? 300 : 1500);
       }
     };
   };
@@ -2392,8 +2372,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             <span className="text-gray-500">|</span>
             <span ref={latencyTextRef}>{latency}ms</span>
             <span className="text-gray-500">|</span>
-            <span className={transportMode === 'direct' || transportMode === 'udp' ? 'text-emerald-400 font-bold' : 'text-blue-400 font-semibold'}>
-              {transportMode === 'direct' ? 'HOST DIRECT' : transportMode === 'udp' ? 'UDP P2P' : 'CLOUD WS'}
+            <span className="text-emerald-400 font-bold">
+              HOST DIRECT
             </span>
           </div>
 

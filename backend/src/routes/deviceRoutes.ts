@@ -93,7 +93,7 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
     } catch (e) {}
   }
 
-  const contaboStreamWsUrl = `wss://${backendHost}/ws?token=${encodeURIComponent(streamToken)}&deviceId=${realDeviceId}`;
+  // Strict Host-Direct Streaming: NEVER route video/audio streams through Contabo Cloud WS
   const directHost = !!(agent && isDirectStreamFresh(agent));
   const streamWsUrl = directHost
     ? createDirectStreamUrl(
@@ -102,7 +102,7 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
         activeDevice.adb_serial,
         result.permissions?.can_control ?? true
       )
-    : contaboStreamWsUrl;
+    : null;
 
   // SECURITY: Sanitize device response to hide control activities
   const sanitized = SecurityService.sanitizeDeviceResponse(activeDevice, result.permissions);
@@ -111,8 +111,9 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
     ...sanitized,
     streamToken,
     streamWsUrl,
-    fallbackStreamWsUrl: contaboStreamWsUrl,
+    fallbackStreamWsUrl: null,
     directHost,
+    directHostPending: !directHost,
     agent: agent ? {
       computerName: agent.computer_name,
       osVersion: agent.os_version,

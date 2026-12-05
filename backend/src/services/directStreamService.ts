@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Agent } from '../database/supabaseClient';
 
 const DIRECT_TUNNEL_REGEX = /^wss:\/\/(?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com$/;
-const DIRECT_STREAM_FRESH_MS = 45_000;
+const DIRECT_STREAM_FRESH_MS = 180_000;
 
 export function ensureAgentDirectStreamKey(agent: Agent): string {
   if (!agent.direct_stream_key) {

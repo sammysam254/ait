@@ -153,12 +153,16 @@ router.post('/public/:token/verify-pin', async (req: Request, res: Response) => 
 
   const sharedDevice = result.deviceId ? inMemoryDb.devices.get(result.deviceId) : undefined;
   const sharedAgent = sharedDevice ? inMemoryDb.agents.get(sharedDevice.agent_id) : undefined;
-  const backendHost = process.env.STREAM_WS_HOST || 'api-streams.vertext.online';
-  const fallbackStreamWsUrl = `wss://${backendHost}/ws?token=${encodeURIComponent(result.sessionToken || '')}&deviceId=${result.deviceId}`;
   const directHost = !!(sharedDevice && sharedAgent && isDirectStreamFresh(sharedAgent));
   const streamWsUrl = directHost
     ? createDirectStreamUrl(sharedAgent!, sharedDevice!.id, sharedDevice!.adb_serial, !!result.allowControl)
-    : fallbackStreamWsUrl;
+    : null;
+
+  if (!streamWsUrl) {
+    return res.status(503).json({
+      error: 'Host PC direct streaming tunnel is currently offline or starting up. Please ensure the Windows Host Agent is running and try again in a few seconds.',
+    });
+  }
 
   return res.json({
     success: true,
@@ -166,8 +170,8 @@ router.post('/public/:token/verify-pin', async (req: Request, res: Response) => 
     deviceId: result.deviceId,
     allowControl: result.allowControl,
     streamWsUrl,
-    fallbackStreamWsUrl,
-    directHost,
+    fallbackStreamWsUrl: null,
+    directHost: true,
   });
 });
 
