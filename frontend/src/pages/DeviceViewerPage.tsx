@@ -516,24 +516,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       stopAudio();
     }
   };
-
-  // Auto-unlock clear live phone audio immediately on the user's very first tap/click/key gesture
-  // (unless the user explicitly clicked Mute)
-  useEffect(() => {
-    const unlockAudioOnce = () => {
-      if (!userMutedManuallyRef.current && isMutedRef.current) {
-        enableLiveAudio();
-      }
-    };
-    window.addEventListener('pointerdown', unlockAudioOnce, { passive: true });
-    window.addEventListener('touchstart', unlockAudioOnce, { passive: true });
-    window.addEventListener('keydown', unlockAudioOnce, { passive: true });
-    return () => {
-      window.removeEventListener('pointerdown', unlockAudioOnce);
-      window.removeEventListener('touchstart', unlockAudioOnce);
-      window.removeEventListener('keydown', unlockAudioOnce);
-    };
-  }, [id]);
+  // Audio stays strictly 1-click opt-in via the Audio button so 1.54 Mbps raw PCM never floods
+  // the US host upload pipe or Contabo TLS proxy across multi-viewer sessions!
 
   const handleQualityChange = (q: 'high' | 'medium' | 'low') => {
     setQuality(q);

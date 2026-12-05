@@ -1106,9 +1106,9 @@ function sendVideoToWebRtcPeers(serial, payload, isKeyframe) {
 
 function getQualityProfile(serial) {
   const q = deviceQuality.get(serial) || 'medium';
-  if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 400000 };
-  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1800000 };
-  return { maxSize: 640, maxFps: 60, bitRate: 900000 };
+  if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 350000 };
+  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1400000 };
+  return { maxSize: 640, maxFps: 60, bitRate: 650000 };
 }
 
 function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
