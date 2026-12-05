@@ -238,6 +238,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [showKeyboardInput, setShowKeyboardInput] = useState(false);
   const [textInput, setTextInput] = useState('');
   const [showSideControls, setShowSideControls] = useState(true);
+  const [isRefreshingStream, setIsRefreshingStream] = useState(false);
+  const refreshSpinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Direction B: Remote Mic, Photo Injector & Live Face Feed
   const [isMicTransmitting, setIsMicTransmitting] = useState(false);
@@ -748,6 +750,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           if (canvasCtxRef.current) {
             canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
             hasPaintedFrameRef.current = true;
+            if (refreshSpinTimerRef.current) {
+              clearTimeout(refreshSpinTimerRef.current);
+              refreshSpinTimerRef.current = null;
+              setIsRefreshingStream(false);
+            }
           }
         }
       } finally {
@@ -1559,10 +1566,18 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   };
 
   const refreshStream = () => {
+    setIsRefreshingStream(true);
+    if (refreshSpinTimerRef.current) clearTimeout(refreshSpinTimerRef.current);
+    refreshSpinTimerRef.current = setTimeout(() => {
+      refreshSpinTimerRef.current = null;
+      setIsRefreshingStream(false);
+    }, 1200);
+
     lastVideoFeedTsRef.current = 0;
     hasPaintedFrameRef.current = false;
     webCodecsSwFallbackRef.current = false;
-    destroyWebCodecs();
+    // Preserve SPS/PPS config so the fresh IDR keyframe decodes & paints in 1 RTT (~150ms)
+    destroyWebCodecs(true);
     webCodecsFailedRef.current = false;
     if (jmuxerRef.current) {
       try { jmuxerRef.current.destroy(); } catch (e) { }
@@ -1578,8 +1593,10 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       const currentDeviceId = activeDeviceIdRef.current || id;
-      wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId }));
-      wsRef.current.send(JSON.stringify({ type: 'request-stream', deviceId: currentDeviceId }));
+      try { wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: currentDeviceId })); } catch (e) { }
+      try { wsRef.current.send(JSON.stringify({ type: 'request-stream', deviceId: currentDeviceId })); } catch (e) { }
+    } else {
+      connectStream();
     }
   };
 
@@ -2629,10 +2646,13 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           {/* Refresh Stream */}
           <button
             onClick={refreshStream}
-            className="p-2 md:p-2.5 rounded-xl hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 transition active:scale-90 active:bg-cyan-500/30"
+            className={`p-2 md:p-2.5 rounded-xl transition active:scale-90 ${isRefreshingStream
+              ? 'bg-cyan-500/30 text-cyan-200 ring-2 ring-cyan-400/50'
+              : 'hover:bg-cyan-500/20 text-cyan-400 hover:text-cyan-300 active:bg-cyan-500/30'
+              }`}
             title="Refresh Stream Now"
           >
-            <RotateCcw className="h-4 w-4 md:h-5 md:w-5" />
+            <RotateCcw className={`h-4 w-4 md:h-5 md:w-5 ${isRefreshingStream ? 'animate-spin' : ''}`} />
           </button>
 
           {/* Reboot Device */}
