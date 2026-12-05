@@ -3,6 +3,13 @@
   publish = "dist"
   command = "npm run build"
 
+# ─── CANONICAL APEX REDIRECT (prevents Google indexing www as an unlinked subdomain) ──
+[[redirects]]
+  from = "https://www.vertext.online/*"
+  to = "https://vertext.online/:splat"
+  status = 301
+  force = true
+
 # ─── SPA ROUTING ──────────────────────────────────────────────────────────────
 [[redirects]]
   from = "/*"

@@ -33,7 +33,12 @@ export const LoginPage: React.FC = () => {
             name: res.organization.name,
             domain: res.domain || window.location.hostname,
           });
-        } else if (!res.isDefaultHost && !res.matched) {
+        } else if (
+          !res.isDefaultHost &&
+          !res.matched &&
+          window.location.hostname !== 'vertext.online' &&
+          window.location.hostname !== 'www.vertext.online'
+        ) {
           // Custom subdomain or domain was deleted or unassigned
           setIsInactiveDomain(true);
           setInactiveHost(res.domain || window.location.hostname);
@@ -129,7 +134,7 @@ export const LoginPage: React.FC = () => {
             </p>
           </div>
           <div className="p-3.5 rounded-xl bg-gray-950 border border-gray-800 text-[11px] text-gray-400 leading-relaxed">
-            If you are the team administrator, log in to the main Vertex portal to manage or re-link your custom domains.
+            If you are the team administrator, log in to the main Vertext Digital portal to manage or re-link your custom domains.
           </div>
           <div className="pt-2">
             <a
