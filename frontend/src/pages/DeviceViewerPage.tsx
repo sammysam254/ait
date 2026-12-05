@@ -793,8 +793,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           canvasVisibleRef.current = true;
         }
         if (!canvasCtxRef.current) {
-          const isTouchOnly = typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
-          canvasCtxRef.current = canvas.getContext('2d', isTouchOnly ? { alpha: false } : { alpha: false, desynchronized: true });
+          canvasCtxRef.current = canvas.getContext('2d', { alpha: false });
         }
         if (canvasCtxRef.current) {
           canvasCtxRef.current.drawImage(f, 0, 0, canvas.width, canvas.height);
@@ -824,16 +823,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     }
   };
 
-  // Instant direct-paint WebCodecs renderer: paints IMMEDIATELY (0ms rAF wait!) whenever >=12ms elapsed since last paint,
-  // and coalesces sub-12ms TCP bursts onto the next VSync without ever queueing frames behind live!
+  // Smooth VSync 60 FPS pacing ring (max 3 frames = <=50ms): plays EVERY intermediate scroll/animation frame
+  // cleanly 1-per-VSync instead of dropping burst frames into a picture-by-picture slideshow!
   const renderWebCodecsFrame = (frame: any) => {
     const queue = webCodecsFramesQueueRef.current;
-    const now = performance.now();
-    if (webCodecsRafRef.current === null && queue.length === 0 && now - lastCanvasPaintAtRef.current >= 12) {
-      paintWebCodecsFrameNow(frame);
-      return;
-    }
-    while (queue.length > 0) {
+    const maxStored = 3;
+    while (queue.length >= maxStored) {
       const old = queue.shift();
       if (old) {
         try { old.close(); } catch (e) { }
