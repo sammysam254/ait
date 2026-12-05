@@ -76,7 +76,8 @@ export class SharingService {
 
     const pinHash = await bcrypt.hash(plainPin, 10);
     const shareToken = this.generateShareToken();
-    const expiresAt = new Date(Date.now() + (options.expirationHours || 24) * 3600 * 1000).toISOString();
+    // Share links stay valid until explicitly revoked or replaced by a newly generated link
+    const expiresAt = new Date(Date.now() + 10 * 365 * 24 * 3600 * 1000).toISOString();
 
     const newShare: DeviceShare = {
       id: uuidv4(),
@@ -87,7 +88,7 @@ export class SharingService {
       pin_preview: plainPin, // stored for owner preview in UI
       allow_control: options.allowControl ?? false,
       expires_at: expiresAt,
-      max_uses: options.maxUses ?? 50,
+      max_uses: 999999,
       current_uses: 0,
       failed_attempts: 0,
       is_revoked: false,
@@ -110,7 +111,7 @@ export class SharingService {
       created_at: new Date().toISOString(),
     });
 
-    inMemoryDb.save();
+    inMemoryDb.flushSync();
     return { share: newShare, plainPin };
   }
 
@@ -157,7 +158,7 @@ export class SharingService {
       created_at: new Date().toISOString(),
     });
 
-    inMemoryDb.save();
+    inMemoryDb.flushSync();
     return { share, newPin };
   }
 
@@ -192,7 +193,7 @@ export class SharingService {
       created_at: new Date().toISOString(),
     });
 
-    inMemoryDb.save();
+    inMemoryDb.flushSync();
     return share;
   }
 
@@ -224,7 +225,7 @@ export class SharingService {
       created_at: new Date().toISOString(),
     });
 
-    inMemoryDb.save();
+    inMemoryDb.flushSync();
     return true;
   }
 
@@ -238,20 +239,6 @@ export class SharingService {
       return {
         valid: false,
         error: 'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.'
-      };
-    }
-
-    if (new Date(share.expires_at).getTime() < Date.now()) {
-      return {
-        valid: false,
-        error: 'ACCESS EXPIRED\n\nThis device sharing session has expired.\nPlease request a new link from the device owner.'
-      };
-    }
-
-    if (share.current_uses >= share.max_uses) {
-      return {
-        valid: false,
-        error: 'ACCESS LIMIT REACHED\n\nThis sharing link has reached its maximum allowed sessions.'
       };
     }
 
@@ -313,15 +300,7 @@ export class SharingService {
       };
     }
 
-    // Expiration check
-    if (new Date(share.expires_at).getTime() < Date.now()) {
-      return {
-        success: false,
-        error: 'ACCESS EXPIRED: This sharing session has expired.'
-      };
-    }
-
-    // PIN check
+    // PIN check (share links do not auto-expire by time; they only become unavailable when revoked or replaced)
     const isMatch = await bcrypt.compare(candidatePin, share.pin_hash);
     if (!isMatch) {
       share.failed_attempts += 1;
@@ -342,7 +321,7 @@ export class SharingService {
     share.locked_until = undefined;
     share.current_uses += 1;
 
-    // Issue short-lived viewer session JWT (expires in 4 hours)
+    // Long-lived viewer session JWT (revocation/new share link immediately disconnects & invalidates via share.is_revoked)
     const sessionToken = jwt.sign(
       {
         shareId: share.id,
@@ -352,7 +331,7 @@ export class SharingService {
         type: 'share_session',
       },
       config.jwtSecret,
-      { expiresIn: '4h' }
+      { expiresIn: '365d' }
     );
 
     // Audit log

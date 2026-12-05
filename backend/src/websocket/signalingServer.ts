@@ -251,9 +251,9 @@ export class SignalingServer {
           };
           this.handleAgentConnection(session);
         } else if (decoded.type === 'share_session') {
-          // Public device share viewer - verify that the share is still active and not revoked
+          // Public device share viewer - valid until explicitly revoked or replaced by a new share link
           const share = inMemoryDb.deviceShares.get(decoded.shareId);
-          if (!share || share.is_revoked || new Date(share.expires_at).getTime() < Date.now()) {
+          if (!share || share.is_revoked) {
             ws.send(JSON.stringify({
               type: 'share-revoked',
               message: 'This device share link has been revoked or expired. Please request a new link from the device owner.',
