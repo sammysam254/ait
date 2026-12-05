@@ -729,8 +729,73 @@ function flushPendingBinaryRelease(serial, sock) {
   }
 }
 
-// Zero-delay binary touch fast-path with automatic ADB shell fallback if scrcpy control socket is unavailable
+// Zero-delay binary touch fast-path with smooth 60Hz swipe velocity/jitter pacer
+// (Taps stay 0ms instant; swipes are paced at steady 16ms ticks with capped velocity so WAN packet bursts
+// never cause rocket-fast flings or stop-then-continue stutters on Android's VelocityTracker!)
 const fallbackTouchStarts = new Map(); // serial -> { x, y, time }
+const binarySwipePacers = new Map();   // serial -> { curX, curY, targetX, targetY, w, h, hasMoved, releasePending, releaseTicks, idleTicks, timer }
+
+function stopBinarySwipePacer(serial, emitUpIfDown, sock) {
+  const p = binarySwipePacers.get(serial);
+  if (!p) return;
+  if (p.timer) {
+    clearInterval(p.timer);
+    p.timer = null;
+  }
+  binarySwipePacers.delete(serial);
+  if (emitUpIfDown && sock && !sock.destroyed) {
+    lastTouchState.set(serial, { isDown: false, x: p.curX, y: p.curY, width: p.w, height: p.h, time: Date.now(), moved: false });
+    sendScrcpyTouch(sock, 1, p.curX, p.curY, p.w, p.h, serial);
+  }
+}
+
+function stepBinarySwipePacer(serial) {
+  const p = binarySwipePacers.get(serial);
+  if (!p) return;
+  const sock = controlSockets.get(serial);
+  if (!sock || sock.destroyed) {
+    stopBinarySwipePacer(serial, false, null);
+    return;
+  }
+
+  const dx = p.targetX - p.curX;
+  const dy = p.targetY - p.curY;
+  const dist = Math.hypot(dx, dy);
+  // Smooth human-speed velocity cap: 4.5% of screen height per 16ms tick (~72px/16ms on 1600px)
+  const maxStep = Math.max(24, Math.round(p.h * 0.045));
+
+  if (dist > 1) {
+    p.idleTicks = 0;
+    if (dist <= maxStep) {
+      p.curX = p.targetX;
+      p.curY = p.targetY;
+    } else {
+      p.curX = Math.round(p.curX + (dx / dist) * maxStep);
+      p.curY = Math.round(p.curY + (dy / dist) * maxStep);
+    }
+    const now = Date.now();
+    lastTouchState.set(serial, { isDown: true, x: p.curX, y: p.curY, width: p.w, height: p.h, time: now, moved: true });
+    sendScrcpyTouch(sock, 2, p.curX, p.curY, p.w, p.h, serial);
+
+    if (p.releasePending) {
+      p.releaseTicks++;
+      // Finish release cleanly after gliding up to 3 ticks (48ms) or reaching target
+      if (dist <= maxStep || p.releaseTicks >= 3) {
+        stopBinarySwipePacer(serial, true, sock);
+      }
+    }
+  } else {
+    if (p.releasePending) {
+      stopBinarySwipePacer(serial, true, sock);
+      return;
+    }
+    p.idleTicks++;
+    if (p.idleTicks >= 2 && p.timer) {
+      clearInterval(p.timer);
+      p.timer = null;
+    }
+  }
+}
 
 function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH) {
   const dims = deviceDimensions.get(serial);
@@ -751,7 +816,7 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
       const start = fallbackTouchStarts.get(serial);
       fallbackTouchStarts.delete(serial);
       if (start && Math.hypot(x - start.x, y - start.y) > 18) {
-        const dur = Math.max(60, Math.min(300, now - start.time));
+        const dur = Math.max(120, Math.min(350, now - start.time));
         sendShellInput(serial, `input swipe ${start.x} ${start.y} ${x} ${y} ${dur}`);
       } else {
         sendShellInput(serial, `input tap ${x} ${y}`);
@@ -762,20 +827,68 @@ function handleFastBinaryTouch(serial, actionByte, rawX, rawY, clientW, clientH)
 
   if (actionByte === 0) {
     flushPendingBinaryRelease(serial, sock);
+    stopBinarySwipePacer(serial, true, sock);
     const prev = lastTouchState.get(serial);
     if (prev && prev.isDown && now - prev.time > 1500) {
       sendScrcpyTouch(sock, 1, prev.x, prev.y, prev.width, prev.height, serial);
     }
+    binarySwipePacers.set(serial, {
+      curX: x,
+      curY: y,
+      targetX: x,
+      targetY: y,
+      w: targetW,
+      h: targetH,
+      hasMoved: false,
+      releasePending: false,
+      releaseTicks: 0,
+      idleTicks: 0,
+      timer: null,
+    });
     lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: false });
     sendScrcpyTouch(sock, 0, x, y, targetW, targetH, serial);
   } else if (actionByte === 2) {
-    // Immediate 1:1 MOVE injection (0ms)
-    lastTouchState.set(serial, { isDown: true, x, y, width: targetW, height: targetH, time: now, moved: true });
-    sendScrcpyTouch(sock, 2, x, y, targetW, targetH, serial);
+    let p = binarySwipePacers.get(serial);
+    if (!p) {
+      p = { curX: x, curY: y, targetX: x, targetY: y, w: targetW, h: targetH, hasMoved: true, releasePending: false, releaseTicks: 0, idleTicks: 0, timer: null };
+      binarySwipePacers.set(serial, p);
+    }
+    if (!p.hasMoved && Math.hypot(x - p.curX, y - p.curY) < 4) {
+      return; // Ignore sub-4px finger jitter on taps
+    }
+    p.targetX = x;
+    p.targetY = y;
+    p.w = targetW;
+    p.h = targetH;
+    p.idleTicks = 0;
+
+    if (!p.hasMoved) {
+      p.hasMoved = true;
+      // 0ms immediate first move step, then steady 60Hz (16ms) pacer
+      stepBinarySwipePacer(serial);
+    }
+    if (!p.timer && binarySwipePacers.has(serial)) {
+      p.timer = setInterval(() => stepBinarySwipePacer(serial), 16);
+    }
   } else if (actionByte === 1) {
-    // Immediate 0ms UP injection at exact release coordinates
-    lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now, moved: false });
-    sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
+    const p = binarySwipePacers.get(serial);
+    if (!p || !p.hasMoved) {
+      // Pure tap: 0ms instant UP injection
+      stopBinarySwipePacer(serial, false, sock);
+      lastTouchState.set(serial, { isDown: false, x, y, width: targetW, height: targetH, time: now, moved: false });
+      sendScrcpyTouch(sock, 1, x, y, targetW, targetH, serial);
+      return;
+    }
+    p.targetX = x;
+    p.targetY = y;
+    p.w = targetW;
+    p.h = targetH;
+    p.releasePending = true;
+    p.releaseTicks = 0;
+    if (!p.timer) {
+      // Finger was already paused before lifting — release immediately at settled position
+      stopBinarySwipePacer(serial, true, sock);
+    }
   }
 }
 

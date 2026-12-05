@@ -2039,8 +2039,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
       const now = performance.now();
       const prevSent = lastSentPosRef.current;
-      // 0ms immediate first move, then steady 50Hz (20ms) cadence so swipes feel smooth, natural, and never rocket-fast
-      if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 20 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
+      // 0ms immediate first move, then steady 60Hz (16ms) cadence paired with Host PC smooth velocity pacer
+      if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 16 && (!prevSent || Math.abs(prevSent.x - coords.x) >= 2 || Math.abs(prevSent.y - coords.y) >= 2))) {
         isPointerDraggingRef.current = true;
         lastMoveSentAtRef.current = now;
         lastSentPosRef.current = coords;
@@ -2057,10 +2057,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (!touch && e.touches.length > 0 && findTrackedTouch(e.touches)) return;
 
       if (canControlRef.current && pointerDownPosRef.current) {
-        const wasDragging = isPointerDraggingRef.current;
-        // Release at exact settled lastSentPosRef when dragging (prevents unpaced final jump -> overly fast fling)
-        const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-        releaseGestureSmoothlyRef.current(wasDragging, fallbackPos);
+        const endCoords = touch ? getDeviceCoordsRef.current(touch.clientX, touch.clientY) : null;
+        const fallbackPos = endCoords || lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+        releaseGestureSmoothlyRef.current(false, fallbackPos);
       }
 
       activeTouchIdRef.current = null;
@@ -2139,8 +2138,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
     const now = performance.now();
     const prevSent = lastSentPosRef.current;
-    // 0ms immediate first move, then steady 50Hz (20ms) cadence so swipes feel smooth, natural, and never rocket-fast
-    if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 20 && (!prevSent || prevSent.x !== coords.x || prevSent.y !== coords.y))) {
+    // 0ms immediate first move, then steady 60Hz (16ms) cadence paired with Host PC smooth velocity pacer
+    if (!isPointerDraggingRef.current || (now - lastMoveSentAtRef.current >= 16 && (!prevSent || Math.abs(prevSent.x - coords.x) >= 2 || Math.abs(prevSent.y - coords.y) >= 2))) {
       isPointerDraggingRef.current = true;
       lastMoveSentAtRef.current = now;
       lastSentPosRef.current = coords;
@@ -2163,10 +2162,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch (err) { }
 
-    const wasDragging = isPointerDraggingRef.current;
-    // Release at exact settled lastSentPosRef when dragging (prevents unpaced final jump -> overly fast fling)
-    const fallbackPos = lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
-    releaseGestureSmoothly(wasDragging, fallbackPos);
+    const endCoords = getDeviceCoords(e.clientX, e.clientY);
+    const fallbackPos = endCoords || lastSentPosRef.current || { x: pointerDownPosRef.current.x, y: pointerDownPosRef.current.y };
+    releaseGestureSmoothly(false, fallbackPos);
 
     activePointerIdRef.current = null;
     pointerDownPosRef.current = null;
