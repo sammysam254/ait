@@ -100,17 +100,25 @@ function loadWebRtcEngine(baseDir) {
   if (!ndcInstallAttempted && baseDir) {
     ndcInstallAttempted = true;
     console.log('[WebRTC] Installing node-datachannel in background for direct UDP P2P...');
-    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-    const inst = spawn(npmBin, ['install', '--no-save', '--no-audit', '--no-fund', '--silent', 'node-datachannel'], {
-      cwd: baseDir,
-      windowsHide: true,
-      stdio: 'ignore',
-    });
-    inst.on('exit', (code) => {
-      if (code === 0) {
-        loadWebRtcEngine(baseDir);
-      }
-    });
+    const nodeDir = path.dirname(process.execPath);
+    const localNpm = path.join(nodeDir, process.platform === 'win32' ? 'npm.cmd' : 'npm');
+    const npmBin = fs.existsSync(localNpm) ? localNpm : (process.platform === 'win32' ? 'npm.cmd' : 'npm');
+    try {
+      const inst = spawn(`"${npmBin}"`, ['install', '--no-save', '--no-audit', '--no-fund', 'node-datachannel'], {
+        cwd: baseDir,
+        windowsHide: true,
+        shell: true,
+        stdio: 'ignore',
+      });
+      inst.on('error', (err) => {
+        console.warn('[WebRTC] Background install warning:', err.message);
+      });
+      inst.on('exit', (code) => {
+        if (code === 0) {
+          loadWebRtcEngine(baseDir);
+        }
+      });
+    } catch (e) {}
   }
   return null;
 }
