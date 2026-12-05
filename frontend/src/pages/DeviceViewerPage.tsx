@@ -1165,6 +1165,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
             { urls: 'stun:stun.cloudflare.com:3478' },
+            { urls: 'stun:77.216.178.102:3478' },
+            {
+              urls: ['turn:77.216.178.102:3478?transport=udp', 'turn:77.216.178.102:3478?transport=tcp'],
+              username: 'vtxturn',
+              credential: 'VtxTurn94xK2pQ7mR5wL8',
+            },
           ],
         });
         rtcPcRef.current = pc;

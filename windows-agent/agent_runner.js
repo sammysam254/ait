@@ -1014,6 +1014,8 @@ const WEBRTC_ICE_SERVERS = [
   'stun:stun.l.google.com:19302',
   'stun:stun1.l.google.com:19302',
   'stun:stun.cloudflare.com:3478',
+  'stun:77.216.178.102:3478',
+  'turn:vtxturn:VtxTurn94xK2pQ7mR5wL8@77.216.178.102:3478',
 ];
 
 function closeWebRtcPeer(viewerId) {

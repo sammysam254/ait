@@ -312,6 +312,13 @@ if %errorLevel% neq 0 (
     cmd /k
 )
 
+REM Allow inbound UDP for Node.js in Windows Firewall so Direct WebRTC UDP P2P connects cleanly
+netsh advfirewall firewall show rule name="Vertex Agent WebRTC UDP" >nul 2>&1
+if %errorLevel% neq 0 (
+    echo [*] Allowing inbound UDP for Direct WebRTC P2P in Windows Firewall...
+    netsh advfirewall firewall add rule name="Vertex Agent WebRTC UDP" dir=in action=allow protocol=UDP program="%NODE_BIN%" enable=yes >nul 2>&1
+)
+
 REM Locate npm.cmd next to Node.js so fresh Node installations work even before PATH reloads
 set "NPM_BIN="
 for %%I in ("%NODE_BIN%") do set "NODE_DIR=%%~dpI"
