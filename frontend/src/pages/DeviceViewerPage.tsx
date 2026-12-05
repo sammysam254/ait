@@ -241,8 +241,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [latency, setLatency] = useState(24);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('medium');
-  const [isMuted, setIsMuted] = useState(true);
-  const isMutedRef = useRef(true);
+  const [isMuted, setIsMuted] = useState(false);
+  const isMutedRef = useRef(false);
   isMutedRef.current = isMuted;
   const userMutedManuallyRef = useRef(false);
   const [transportMode, setTransportMode] = useState<'direct' | 'udp' | 'ws'>('ws');
@@ -524,8 +524,28 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       stopAudio();
     }
   };
-  // Audio stays strictly 1-click opt-in via the Audio button so 1.54 Mbps raw PCM never floods
-  // the US host upload pipe or Contabo TLS proxy across multi-viewer sessions!
+  // Auto-unmute live audio on open (and unlock AudioContext on first user interaction if browser suspended autoplay)
+  useEffect(() => {
+    if (!userMutedManuallyRef.current && !isMutedRef.current) {
+      startAudio();
+    }
+    const unlockAudio = () => {
+      if (userMutedManuallyRef.current || isMutedRef.current) return;
+      if (!audioCtxRef.current) {
+        startAudio();
+      } else if (audioCtxRef.current.state === 'suspended') {
+        audioCtxRef.current.resume().catch(() => { });
+      }
+    };
+    window.addEventListener('pointerdown', unlockAudio, { passive: true });
+    window.addEventListener('touchstart', unlockAudio, { passive: true });
+    window.addEventListener('keydown', unlockAudio, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', unlockAudio);
+      window.removeEventListener('touchstart', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+    };
+  }, []);
 
   const handleQualityChange = (q: 'high' | 'medium' | 'low') => {
     setQuality(q);
@@ -1329,6 +1349,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       const reqId = activeDeviceIdRef.current || id;
       ws.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
       if (!userMutedManuallyRef.current && !isMutedRef.current) {
+        startAudio();
         try { ws.send(JSON.stringify({ type: 'set-audio', deviceId: reqId, enabled: true })); } catch (e) { }
       }
       // Only negotiate WebRTC on legacy Cloud WS relay (Direct Host Tunnel is already zero-hop direct!)
