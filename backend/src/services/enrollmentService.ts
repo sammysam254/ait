@@ -120,7 +120,7 @@ export class EnrollmentService {
         slug: isSuperAdminOrg ? 'vertex-global' : 'customer',
         owner_id: createdByUserId,
         plan: isSuperAdminOrg ? 'enterprise' : 'starter',
-        max_devices: isSuperAdminOrg ? 100 : 5,
+        max_devices: isSuperAdminOrg ? 100 : 15,
         max_agents: isSuperAdminOrg ? 50 : 2,
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString(),
@@ -147,10 +147,15 @@ export class EnrollmentService {
       agent.last_heartbeat = new Date().toISOString();
       agent.updated_at = new Date().toISOString();
     } else {
-      // Check organization limits
+      // Strict host computer quota enforcement per plan
+      const { DeviceService } = require('./deviceService');
+      const limits = DeviceService.getOrgPlanLimits(orgId);
       const existingOrgAgents = Array.from(inMemoryDb.agents.values()).filter(a => a.organization_id === orgId && a.status !== 'revoked');
-      if (org && existingOrgAgents.length >= org.max_agents) {
-        return { success: false, error: `Plan limit reached: Maximum ${org.max_agents} agents allowed on ${org.plan} plan.` };
+      if (!limits.unlimited && existingOrgAgents.length >= limits.maxAgents) {
+        return {
+          success: false,
+          error: `Host computer limit for this plan achieved (max ${limits.maxAgents} host computers on ${limits.planName} plan). Kindly pay for a higher plan to add more host computers.`,
+        };
       }
 
       const agentId = uuidv4();

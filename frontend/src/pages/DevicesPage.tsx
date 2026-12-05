@@ -13,6 +13,7 @@ import {
   ShieldAlert,
   Sliders,
   ExternalLink,
+  Lock,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import { useAuth } from '../contexts/AuthContext';
@@ -166,6 +167,29 @@ export const DevicesPage: React.FC = () => {
         </button>
       </div>
 
+      {/* Plan Device Limit Banner when excess devices are locked */}
+      {devices.some((d) => d.plan_locked) && (
+        <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Lock className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="text-xs sm:text-sm font-bold text-amber-300">
+                Device limit for this plan achieved ({devices.filter((d) => !d.plan_locked).length} active · {devices.filter((d) => d.plan_locked).length} locked)
+              </div>
+              <p className="text-[11px] sm:text-xs text-amber-200/80">
+                Kindly pay for a higher plan or run your setup agent with extra devices on a new host computer to unlock all connected phones.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/subscription"
+            className="shrink-0 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-gray-950 font-bold text-xs shadow-lg transition"
+          >
+            Upgrade Plan
+          </Link>
+        </div>
+      )}
+
       {devices.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-gray-800 p-12 text-center space-y-3">
           <Smartphone className="h-12 w-12 text-gray-600 mx-auto" />
@@ -180,17 +204,26 @@ export const DevicesPage: React.FC = () => {
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {devices.map((device) => {
             const isOnline = device.status === 'online' || device.status === 'streaming';
+            const isPlanLocked = !!device.plan_locked;
             return (
               <div
                 key={device.id}
-                className="rounded-2xl bg-gray-900/70 border border-gray-800/80 hover:border-gray-700 transition flex flex-col justify-between overflow-hidden shadow-xl"
+                className={`rounded-2xl bg-gray-900/70 border transition flex flex-col justify-between overflow-hidden shadow-xl ${
+                  isPlanLocked
+                    ? 'border-amber-500/40 opacity-90'
+                    : 'border-gray-800/80 hover:border-gray-700'
+                }`}
               >
                 {/* Header */}
                 <div className="p-5 pb-3 space-y-3">
                   <div className="flex items-start justify-between">
                     <div className="flex items-center gap-3">
-                      <div className="h-11 w-11 rounded-xl bg-gradient-to-tr from-gray-800 to-gray-700/80 flex items-center justify-center text-indigo-400 border border-gray-700 shadow-inner">
-                        <Smartphone className="h-6 w-6" />
+                      <div className={`h-11 w-11 rounded-xl flex items-center justify-center border shadow-inner ${
+                        isPlanLocked
+                          ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                          : 'bg-gradient-to-tr from-gray-800 to-gray-700/80 text-indigo-400 border-gray-700'
+                      }`}>
+                        {isPlanLocked ? <Lock className="h-5 w-5" /> : <Smartphone className="h-6 w-6" />}
                       </div>
                       <div>
                         <h3 className="font-bold text-sm text-gray-100">{device.device_name}</h3>
@@ -199,17 +232,23 @@ export const DevicesPage: React.FC = () => {
                         </div>
                       </div>
                     </div>
-                    <span
-                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
-                        device.status === 'streaming'
-                          ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
-                          : isOnline
-                          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                          : 'bg-gray-800 text-gray-400 border-gray-700'
-                      }`}
-                    >
-                      {device.status}
-                    </span>
+                    {isPlanLocked ? (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/15 text-amber-300 border-amber-500/40 uppercase tracking-wide">
+                        Locked · Limit
+                      </span>
+                    ) : (
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                          device.status === 'streaming'
+                            ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
+                            : isOnline
+                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
+                            : 'bg-gray-800 text-gray-400 border-gray-700'
+                        }`}
+                      >
+                        {device.status}
+                      </span>
+                    )}
                   </div>
 
                   {/* Device Specs Table */}
@@ -241,62 +280,83 @@ export const DevicesPage: React.FC = () => {
 
                 {/* Actions Bar */}
                 <div className="p-5 pt-0 space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
-                    <Link
-                      to={`/viewer/${device.id}`}
-                      className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md shadow-indigo-600/30 transition"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      <span>Open Device</span>
-                    </Link>
-
-                    {device.permissions?.can_control ? (
-                      <Link
-                        to={`/viewer/${device.id}?control=true`}
-                        className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 font-semibold text-xs transition"
-                      >
-                        <Sliders className="h-3.5 w-3.5 text-indigo-400" />
-                        <span>Remote Control</span>
-                      </Link>
-                    ) : (
-                      <div className="flex items-center justify-center text-[11px] text-gray-500 py-2 border border-gray-800/60 rounded-xl">
-                        View Only
+                  {isPlanLocked ? (
+                    <div className="space-y-2.5">
+                      <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/30 text-[11px] text-amber-200 leading-relaxed flex items-start gap-2">
+                        <Lock className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
+                        <span>
+                          {device.plan_lock_message ||
+                            'Device limit for this plan achieved. Kindly pay for a higher plan or run your setup agent with extra devices on a new host computer.'}
+                        </span>
                       </div>
-                    )}
-                  </div>
-
-                  {/* Owner Controls */}
-                  {isCustomer ? (
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        onClick={() => handleOpenShareModal(device)}
-                        className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-gray-800/60 hover:bg-gray-800 text-gray-300 border border-gray-800 text-[11px] transition"
-                        title="Generate secure sharing link & PIN"
+                      <Link
+                        to="/subscription"
+                        className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-gray-950 font-bold text-xs shadow-md transition"
                       >
-                        <Share2 className="h-3 w-3 text-cyan-400" />
-                        <span>Share Link</span>
-                      </button>
-
-                      <button
-                        onClick={() => handleOpenAssignModal(device)}
-                        className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-gray-800/60 hover:bg-gray-800 text-gray-300 border border-gray-800 text-[11px] transition"
-                        title="Assign to subordinate user account"
-                      >
-                        <UserPlus className="h-3 w-3 text-indigo-400" />
-                        <span>Assign User</span>
-                      </button>
+                        <Lock className="h-3.5 w-3.5" />
+                        <span>Upgrade Plan to Unlock</span>
+                      </Link>
                     </div>
                   ) : (
-                    /* Assigned User Actions */
-                    <div className="flex items-center gap-2 pt-1">
-                      <button
-                        onClick={() => copyDeviceCredentials(device)}
-                        className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition"
-                      >
-                        <Copy className="h-3.5 w-3.5 text-indigo-400" />
-                        <span>Copy Link & PIN</span>
-                      </button>
-                    </div>
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Link
+                          to={`/viewer/${device.id}`}
+                          className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md shadow-indigo-600/30 transition"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          <span>Open Device</span>
+                        </Link>
+
+                        {device.permissions?.can_control ? (
+                          <Link
+                            to={`/viewer/${device.id}?control=true`}
+                            className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 font-semibold text-xs transition"
+                          >
+                            <Sliders className="h-3.5 w-3.5 text-indigo-400" />
+                            <span>Remote Control</span>
+                          </Link>
+                        ) : (
+                          <div className="flex items-center justify-center text-[11px] text-gray-500 py-2 border border-gray-800/60 rounded-xl">
+                            View Only
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Owner Controls */}
+                      {isCustomer ? (
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            onClick={() => handleOpenShareModal(device)}
+                            className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-gray-800/60 hover:bg-gray-800 text-gray-300 border border-gray-800 text-[11px] transition"
+                            title="Generate secure sharing link & PIN"
+                          >
+                            <Share2 className="h-3 w-3 text-cyan-400" />
+                            <span>Share Link</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleOpenAssignModal(device)}
+                            className="flex-1 flex items-center justify-center gap-1 py-1.5 px-2 rounded-lg bg-gray-800/60 hover:bg-gray-800 text-gray-300 border border-gray-800 text-[11px] transition"
+                            title="Assign to subordinate user account"
+                          >
+                            <UserPlus className="h-3 w-3 text-indigo-400" />
+                            <span>Assign User</span>
+                          </button>
+                        </div>
+                      ) : (
+                        /* Assigned User Actions */
+                        <div className="flex items-center gap-2 pt-1">
+                          <button
+                            onClick={() => copyDeviceCredentials(device)}
+                            className="flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-semibold transition"
+                          >
+                            <Copy className="h-3.5 w-3.5 text-indigo-400" />
+                            <span>Copy Link & PIN</span>
+                          </button>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

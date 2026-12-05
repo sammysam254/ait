@@ -755,6 +755,22 @@ export class SignalingServer {
       return;
     }
 
+    // STRICT PLAN DEVICE LIMIT ENFORCEMENT: Block streaming on excess devices beyond the plan's device quota
+    if (session.role !== 'admin' && session.userId !== '11111111-1111-1111-1111-111111111111') {
+      const lockCheck = DeviceService.isDevicePlanLocked(dev ? dev.id : deviceId, targetOrgId);
+      if (lockCheck.locked) {
+        session.ws.send(JSON.stringify({
+          type: 'subscription-expired',
+          deviceId,
+          planLocked: true,
+          status: 'plan_limit_exceeded',
+          message: lockCheck.message || 'Device limit for this plan achieved. Kindly pay for a higher plan or run your setup agent with extra devices on a new host computer.',
+          renewUrl: '/subscription',
+        }));
+        return;
+      }
+    }
+
     // Bind the matching connected agent without scanning/allocating arrays
     const activeAgent = this.findAgentForRoom(room, targetOrgId, dev?.agent_id);
 

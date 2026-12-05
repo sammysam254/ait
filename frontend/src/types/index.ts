@@ -30,6 +30,9 @@ export interface Device {
     can_control: boolean;
     can_share: boolean;
   };
+  plan_locked?: boolean;
+  plan_limit_max?: number;
+  plan_lock_message?: string;
 }
 
 export interface Agent {

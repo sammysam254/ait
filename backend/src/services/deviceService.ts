@@ -11,6 +11,91 @@ const LAST_SYNC_SAVE_AT = new Map<string, number>();
 
 export class DeviceService {
   /**
+   * Computes strict plan device & host limits for an organization.
+   * Super Admin org is always unlimited.
+   */
+  static getOrgPlanLimits(organizationId: string): { unlimited: boolean; maxDevices: number; maxAgents: number; planName: string } {
+    if (!organizationId || organizationId === 'aaaa0000-0000-0000-0000-000000000001') {
+      return { unlimited: true, maxDevices: 999999, maxAgents: 999999, planName: 'enterprise' };
+    }
+    const org = inMemoryDb.organizations.get(organizationId);
+    if (!org) {
+      return { unlimited: false, maxDevices: 15, maxAgents: 2, planName: 'starter' };
+    }
+    const owner = inMemoryDb.profiles.get(org.owner_id);
+    if (owner?.email?.toLowerCase().trim() === 'sammyseth260@gmail.com') {
+      return { unlimited: true, maxDevices: 999999, maxAgents: 999999, planName: 'enterprise' };
+    }
+    const plan = org.plan || 'starter';
+    const defaultDevices = plan === 'enterprise' ? 30 : (plan === 'custom' ? 100 : 15);
+    const defaultAgents = plan === 'enterprise' ? 3 : (plan === 'custom' ? 10 : 2);
+    return {
+      unlimited: false,
+      maxDevices: typeof org.max_devices === 'number' && org.max_devices > 0 ? org.max_devices : defaultDevices,
+      maxAgents: typeof org.max_agents === 'number' && org.max_agents > 0 ? org.max_agents : defaultAgents,
+      planName: plan === 'enterprise' ? 'Enterprise' : (plan === 'custom' ? 'Custom' : 'Starter'),
+    };
+  }
+
+  /**
+   * Returns the deterministic set of device IDs that exceed an organization's active plan device limit.
+   * Devices within the plan quota remain usable; excess devices remain visible on the dashboard but locked.
+   */
+  static getPlanLockedDeviceInfo(organizationId: string): { lockedIds: Set<string>; maxDevices: number; planName: string; lockMessage: string } {
+    const limits = this.getOrgPlanLimits(organizationId);
+    const lockedIds = new Set<string>();
+    const lockMessage = `Device limit for this plan achieved (max ${limits.maxDevices} devices on ${limits.planName} plan). Kindly pay for a higher plan or run your setup agent with extra devices on a new host computer.`;
+    if (limits.unlimited) {
+      return { lockedIds, maxDevices: limits.maxDevices, planName: limits.planName, lockMessage };
+    }
+
+    const orgDevices = Array.from(inMemoryDb.devices.values())
+      .filter(d => d.organization_id === organizationId)
+      .sort((a, b) => {
+        const aOnline = a.status === 'online' || a.status === 'streaming' ? 0 : 1;
+        const bOnline = b.status === 'online' || b.status === 'streaming' ? 0 : 1;
+        if (aOnline !== bOnline) return aOnline - bOnline;
+        const tDiff = new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime();
+        if (tDiff !== 0) return tDiff;
+        return (a.adb_serial || a.id).localeCompare(b.adb_serial || b.id);
+      });
+
+    for (let i = limits.maxDevices; i < orgDevices.length; i++) {
+      lockedIds.add(orgDevices[i].id);
+    }
+
+    return { lockedIds, maxDevices: limits.maxDevices, planName: limits.planName, lockMessage };
+  }
+
+  static isDevicePlanLocked(deviceId: string, organizationId?: string): { locked: boolean; message?: string; maxDevices?: number } {
+    const dev = inMemoryDb.devices.get(deviceId) || Array.from(inMemoryDb.devices.values()).find(d => d.adb_serial === deviceId);
+    const targetOrgId = dev?.organization_id || organizationId;
+    if (!targetOrgId) return { locked: false };
+    const info = this.getPlanLockedDeviceInfo(targetOrgId);
+    const canonicalId = dev ? dev.id : deviceId;
+    if (info.lockedIds.has(canonicalId)) {
+      return { locked: true, message: info.lockMessage, maxDevices: info.maxDevices };
+    }
+    return { locked: false };
+  }
+
+  private static attachPlanLockFields<T extends Device>(device: T, skipLock = false): T & { plan_locked?: boolean; plan_limit_max?: number; plan_lock_message?: string } {
+    if (skipLock) {
+      return { ...device, plan_locked: false };
+    }
+    const info = this.getPlanLockedDeviceInfo(device.organization_id);
+    if (info.lockedIds.has(device.id)) {
+      return {
+        ...device,
+        plan_locked: true,
+        plan_limit_max: info.maxDevices,
+        plan_lock_message: info.lockMessage,
+      };
+    }
+    return { ...device, plan_locked: false, plan_limit_max: info.maxDevices };
+  }
+
+  /**
    * Helper to collect all string identifiers associated with an authenticated user:
    * user.id, user.email, and all associated AssignedUser records (id, user_id, email).
    */
@@ -131,7 +216,7 @@ export class DeviceService {
       // Return devices belonging to this customer's organization + any devices assigned to them
       const ownedDevices = allDevices
         .filter(d => d.organization_id === user.organizationId)
-        .map(d => ({
+        .map(d => this.attachPlanLockFields({
           ...d,
           permissions: { can_view: true, can_control: true, can_share: true }
         }));
@@ -140,13 +225,13 @@ export class DeviceService {
       const resultMap = new Map<string, any>();
       for (const d of ownedDevices) resultMap.set(d.id, d);
       for (const d of assignedDevices) {
-        if (!resultMap.has(d.id)) resultMap.set(d.id, d);
+        if (!resultMap.has(d.id)) resultMap.set(d.id, this.attachPlanLockFields(d));
       }
       return Array.from(resultMap.values());
     }
 
     // Subordinate account / worker: can see all devices explicitly assigned to them
-    return assignedDevices;
+    return assignedDevices.map(d => this.attachPlanLockFields(d));
   }
 
   /**
@@ -179,6 +264,15 @@ export class DeviceService {
     // Platform admin check
     if (user.system_role === 'admin') {
       return { status: 200, device, permissions: { can_view: true, can_control: true, can_share: true } };
+    }
+
+    // Strict plan device limit enforcement: excess devices remain visible on dashboard but cannot be opened/streamed
+    const lockCheck = this.isDevicePlanLocked(device.id, device.organization_id);
+    if (lockCheck.locked) {
+      return {
+        status: 402,
+        error: lockCheck.message || 'Device limit for this plan achieved. Kindly pay for a higher plan or run your setup agent with extra devices on a new host computer.',
+      };
     }
 
     // Check if device is explicitly assigned to this user
