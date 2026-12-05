@@ -6,6 +6,8 @@ const { execFile, execSync, spawn } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const net = require('net');
+const http = require('http');
+const crypto = require('crypto');
 const os = require('os');
 
 // Process-wide crash protection so host agent never exits on transient stream or socket errors
@@ -28,6 +30,8 @@ const lockServer = net.createServer((sock) => {
         }
       } catch (e) {}
       try { if (ws) ws.close(); } catch (e) {}
+      try { if (cloudflaredProc) cloudflaredProc.kill(); } catch (e) {}
+      try { if (directHttpServer) directHttpServer.close(); } catch (e) {}
       try { lockServer.close(); } catch (e) {}
       setTimeout(() => process.exit(0), 150);
     }
@@ -1605,24 +1609,28 @@ async function handleMessage(msg) {
 
             console.log(`[CameraInject] 📸 Injected photo to ${serial} (/sdcard/DCIM/Camera/${safeFilename})`);
 
+            const successPayload = {
+              type: 'inject-camera-photo-success',
+              deviceId,
+              serial,
+              filename: safeFilename
+            };
             if (ws && ws.readyState === 1) {
-              ws.send(JSON.stringify({
-                type: 'inject-camera-photo-success',
-                deviceId,
-                serial,
-                filename: safeFilename
-              }));
+              ws.send(JSON.stringify(successPayload));
             }
+            sendJsonToDirectViewers(serial, successPayload);
           } catch (pushErr) {
             console.error(`[CameraInject] Failed pushing photo to ${serial}:`, pushErr.message);
+            const errorPayload = {
+              type: 'inject-camera-photo-error',
+              deviceId,
+              serial,
+              error: pushErr.message
+            };
             if (ws && ws.readyState === 1) {
-              ws.send(JSON.stringify({
-                type: 'inject-camera-photo-error',
-                deviceId,
-                serial,
-                error: pushErr.message
-              }));
+              ws.send(JSON.stringify(errorPayload));
             }
+            sendJsonToDirectViewers(serial, errorPayload);
           }
         });
       } catch (err) {
@@ -1857,6 +1865,7 @@ function startStream(deviceId, targetSerial) {
             ws.send(JSON.stringify({ type: 'device-dimensions', deviceId: targetDevId, serial, width, height }));
           } catch (e) {}
         }
+        sendDimensionsToDirectViewers(serial, serialToActiveDeviceId.get(serial) || deviceId, width, height);
       }
 
       if (parsedHeader) {
@@ -1885,6 +1894,7 @@ function startStream(deviceId, targetSerial) {
                     ws.send(JSON.stringify({ type: 'device-dimensions', deviceId: targetDevId, serial, width: spsDims.width, height: spsDims.height }));
                   } catch (e) {}
                 }
+                sendDimensionsToDirectViewers(serial, serialToActiveDeviceId.get(serial) || deviceId, spsDims.width, spsDims.height);
               }
             }
           } else if (isKeyframe) {
@@ -1897,6 +1907,7 @@ function startStream(deviceId, targetSerial) {
               cachedKeyframeTs.set(deviceId, kfTs);
             }
             wsAwaitingKeyframe.delete(serial);
+            const sentDirect = sendVideoToDirectViewers(serial, fullKeyframe, true);
             const sentUdp = sendVideoToWebRtcPeers(serial, fullKeyframe, true);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
               const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
@@ -1909,8 +1920,9 @@ function startStream(deviceId, targetSerial) {
                 } catch (e) {}
               }
             }
-            if (sentUdp || streamingToCloud.has(serial)) framesSent++;
+            if (sentDirect || sentUdp || streamingToCloud.has(serial)) framesSent++;
           } else {
+            const sentDirect = sendVideoToDirectViewers(serial, packetData, false);
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
             if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
               // 256KB ceiling + GOP-aware drop: smooth 60fps delivery without breaking mid-GOP P-frame chains
@@ -1928,7 +1940,7 @@ function startStream(deviceId, targetSerial) {
               } else {
                 wsAwaitingKeyframe.add(serial);
               }
-            } else if (sentUdp) {
+            } else if (sentDirect || sentUdp) {
               framesSent++;
             }
           }
@@ -1963,6 +1975,7 @@ function startStream(deviceId, targetSerial) {
       if (alignedLen === 0) return;
       const sendChunk = alignedLen === audioBatch.length ? audioBatch : audioBatch.subarray(0, alignedLen);
       const remainder = alignedLen === audioBatch.length ? Buffer.alloc(0) : audioBatch.subarray(alignedLen);
+      sendAudioToDirectViewers(serial, sendChunk);
       if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 256 * 1024) {
         const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
         if (targetDevId) {
@@ -2431,6 +2444,447 @@ async function discoverAndSync() {
   }
 }
 
+// ─── HOST-DIRECT STREAMING SERVER + CLOUDFLARE QUICK TUNNEL ─────────────────────
+// Offloads 100% of video, audio, and touch traffic directly onto the Host PC via
+// Cloudflare's edge network so Contabo handles only Auth, Quotas, and Signaling!
+const DIRECT_STREAM_PORT = 47160;
+const DIRECT_AUD_PREFIX = Buffer.from('AUD:');
+const TUNNEL_URL_REGEX = /https:\/\/(?!api\.)[a-zA-Z0-9-]+\.trycloudflare\.com/;
+let directHttpServer = null;
+let directWss = null;
+let cloudflaredProc = null;
+let directStreamUrl = '';
+let directStreamKey = '';
+const directViewers = new Map();       // serial -> Set<WebSocket> (video+control)
+const directCtrlViewers = new Map();   // serial -> Set<WebSocket> (ctrl-only)
+const directAudioEnabled = new Map();  // serial -> Set<WebSocket>
+
+function hasAnyDirectViewers() {
+  for (const set of directViewers.values()) {
+    if (set && set.size > 0) return true;
+  }
+  return false;
+}
+
+function sendVideoToDirectViewers(serial, payload, isKeyframe) {
+  const viewers = directViewers.get(serial);
+  if (!viewers || viewers.size === 0) return false;
+  let sent = false;
+  for (const v of viewers) {
+    if (v.readyState !== 1) continue;
+    if (isKeyframe) {
+      v._awaitingKeyframe = false;
+      if (v.bufferedAmount <= 512 * 1024) {
+        try { v.send(payload); sent = true; } catch (e) {}
+      }
+    } else {
+      if (v._awaitingKeyframe) continue;
+      if (v.bufferedAmount <= 256 * 1024) {
+        try { v.send(payload); sent = true; } catch (e) {}
+      } else {
+        v._awaitingKeyframe = true;
+      }
+    }
+  }
+  return sent;
+}
+
+function sendAudioToDirectViewers(serial, pcmChunk) {
+  const audioSet = directAudioEnabled.get(serial);
+  if (!audioSet || audioSet.size === 0) return;
+  const pkt = Buffer.concat([DIRECT_AUD_PREFIX, pcmChunk]);
+  for (const v of audioSet) {
+    if (v.readyState === 1 && v.bufferedAmount <= 256 * 1024) {
+      try { v.send(pkt); } catch (e) {}
+    }
+  }
+}
+
+function sendDimensionsToDirectViewers(serial, deviceId, width, height) {
+  const viewers = directViewers.get(serial);
+  if (!viewers || viewers.size === 0) return;
+  const msg = JSON.stringify({ type: 'device-dimensions', deviceId, serial, width, height });
+  for (const v of viewers) {
+    if (v.readyState === 1) {
+      try { v.send(msg); } catch (e) {}
+    }
+  }
+}
+
+function sendJsonToDirectViewers(serial, obj) {
+  const viewers = directViewers.get(serial);
+  if (!viewers || viewers.size === 0) return;
+  const msg = JSON.stringify(obj);
+  for (const v of viewers) {
+    if (v.readyState === 1) {
+      try { v.send(msg); } catch (e) {}
+    }
+  }
+}
+
+function verifyDirectToken(token) {
+  if (!token || !directStreamKey || typeof token !== 'string') return null;
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  try {
+    const expected = crypto.createHmac('sha256', directStreamKey).update(payloadB64).digest('base64url');
+    const a = Buffer.from(sigB64);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+    const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!payload || !payload.e || payload.e < Math.floor(Date.now() / 1000)) return null;
+    return {
+      deviceId: payload.d || '',
+      serial: payload.s || '',
+      canControl: !!payload.c,
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function removeDirectViewer(clientWs) {
+  const serial = clientWs._serial;
+  if (!serial) return;
+  if (clientWs._isCtrl) {
+    const cset = directCtrlViewers.get(serial);
+    if (cset) {
+      cset.delete(clientWs);
+      if (cset.size === 0) directCtrlViewers.delete(serial);
+    }
+    return;
+  }
+  const vset = directViewers.get(serial);
+  if (vset) {
+    vset.delete(clientWs);
+    if (vset.size === 0) directViewers.delete(serial);
+  }
+  const aset = directAudioEnabled.get(serial);
+  if (aset) {
+    aset.delete(clientWs);
+    if (aset.size === 0) {
+      directAudioEnabled.delete(serial);
+      if (!audioEnabledSerials.has(serial)) {
+        activeStreams.get(serial)?.stopAudio?.();
+      }
+    }
+  }
+}
+
+function resolveCloudflaredPath() {
+  const candidates = [
+    path.join(agentDir, 'cloudflared.exe'),
+    path.join(__dirname, 'cloudflared.exe'),
+    path.join(process.cwd(), 'cloudflared.exe'),
+    'C:\\Program Files\\cloudflared\\cloudflared.exe',
+    'C:\\Program Files (x86)\\cloudflared\\cloudflared.exe',
+    'C:\\cloudflared\\cloudflared.exe',
+  ];
+  for (const p of candidates) {
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).size > 1_000_000) return p;
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function ensureCloudflaredBinary() {
+  const existing = resolveCloudflaredPath();
+  if (existing) return existing;
+
+  const targetPath = path.join(agentDir, 'cloudflared.exe');
+  const tmpPath = `${targetPath}.tmp`;
+  try {
+    console.log('[DirectStream] ⬇️ Downloading cloudflared.exe for zero-hop Host-Direct Streaming...');
+    const resp = await fetch('https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const arrayBuf = await resp.arrayBuffer();
+    const buf = Buffer.from(arrayBuf);
+    if (buf.length < 1_000_000) throw new Error('Downloaded cloudflared binary too small');
+    fs.writeFileSync(tmpPath, buf);
+    fs.renameSync(tmpPath, targetPath);
+    console.log(`[DirectStream] ✅ cloudflared.exe ready (${Math.round(buf.length / (1024 * 1024))} MB)`);
+    return targetPath;
+  } catch (err) {
+    try { if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath); } catch (e) {}
+    console.warn('[DirectStream] ⚠️ Could not download cloudflared.exe (falling back to Contabo relay):', err.message);
+    return null;
+  }
+}
+
+async function startCloudflaredTunnel(port) {
+  const binPath = await ensureCloudflaredBinary();
+  if (!binPath) {
+    setTimeout(() => startCloudflaredTunnel(port), 60_000);
+    return;
+  }
+
+  try {
+    if (cloudflaredProc) {
+      try { cloudflaredProc.kill(); } catch (e) {}
+      cloudflaredProc = null;
+    }
+    directStreamUrl = '';
+    console.log(`[DirectStream] 🌐 Opening direct Cloudflare tunnel to 127.0.0.1:${port}...`);
+    const proc = spawn(binPath, ['tunnel', '--url', `http://127.0.0.1:${port}`, '--no-autoupdate'], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    cloudflaredProc = proc;
+
+    const handleLog = (chunk) => {
+      const text = chunk.toString('utf8');
+      const match = text.match(TUNNEL_URL_REGEX);
+      if (match && match[0]) {
+        const nextUrl = match[0].replace(/^https:/i, 'wss:');
+        if (directStreamUrl !== nextUrl) {
+          directStreamUrl = nextUrl;
+          console.log(`[DirectStream] ⚡ Direct Host Tunnel LIVE: ${directStreamUrl} (0 video bytes through Contabo!)`);
+          sendHeartbeat();
+        }
+      }
+    };
+
+    proc.stdout.on('data', handleLog);
+    proc.stderr.on('data', handleLog);
+    proc.on('error', (err) => {
+      console.warn('[DirectStream] cloudflared process error:', err.message);
+    });
+    proc.on('exit', (code) => {
+      if (cloudflaredProc === proc) {
+        cloudflaredProc = null;
+        directStreamUrl = '';
+        console.warn(`[DirectStream] cloudflared exited (code ${code}). Restarting tunnel in 5s...`);
+        setTimeout(() => startCloudflaredTunnel(port), 5000);
+      }
+    });
+  } catch (err) {
+    console.warn('[DirectStream] Failed to start cloudflared:', err.message);
+    setTimeout(() => startCloudflaredTunnel(port), 15_000);
+  }
+}
+
+function startDirectStreamServer() {
+  if (!WsClient || !WsClient.WebSocketServer) {
+    console.warn('[DirectStream] ⚠️ ws.WebSocketServer unavailable — using Contabo relay fallback.');
+    return;
+  }
+
+  directHttpServer = http.createServer((req, res) => {
+    if (req.url && req.url.startsWith('/health')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, directHost: true, viewers: directViewers.size }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    res.end('Vertext Host Direct Stream Engine');
+  });
+
+  directWss = new WsClient.WebSocketServer({
+    server: directHttpServer,
+    path: '/ws',
+    perMessageDeflate: false,
+    maxPayload: 16 * 1024 * 1024,
+  });
+
+  directWss.on('connection', (clientWs, req) => {
+    try {
+      const parsedUrl = new URL(req.url || '/ws', 'http://127.0.0.1');
+      const token = parsedUrl.searchParams.get('token') || '';
+      const qDeviceId = parsedUrl.searchParams.get('deviceId') || '';
+      const qSerial = parsedUrl.searchParams.get('serial') || '';
+      const channel = parsedUrl.searchParams.get('channel') || '';
+
+      const verified = verifyDirectToken(token);
+      if (!verified) {
+        clientWs.close(4002, 'Invalid or expired direct stream token');
+        return;
+      }
+
+      const deviceId = verified.deviceId || qDeviceId;
+      const targetSerial =
+        verified.serial ||
+        qSerial ||
+        (deviceId ? deviceIdToSerial.get(deviceId) : null) ||
+        (deviceId ? registeredDevices.get(deviceId) : null) ||
+        '';
+
+      if (!targetSerial) {
+        clientWs.close(4004, 'Device not connected to this host');
+        return;
+      }
+
+      if (deviceId) {
+        serialToActiveDeviceId.set(targetSerial, deviceId);
+        deviceIdToSerial.set(deviceId, targetSerial);
+      }
+
+      clientWs._serial = targetSerial;
+      clientWs._deviceId = deviceId;
+      clientWs._canControl = verified.canControl;
+      clientWs._isCtrl = channel === 'ctrl';
+      clientWs._awaitingKeyframe = false;
+
+      if (clientWs._isCtrl) {
+        if (!directCtrlViewers.has(targetSerial)) directCtrlViewers.set(targetSerial, new Set());
+        directCtrlViewers.get(targetSerial).add(clientWs);
+
+        clientWs.on('message', (data, isBinary) => {
+          if (isBinary || Buffer.isBuffer(data)) {
+            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+            if (buf.length === 12 && buf[0] === 0x54 && buf[1] === 0x43) {
+              if (clientWs._canControl) {
+                const actionByte = buf[2];
+                const rawX = buf.readUInt16BE(4);
+                const rawY = buf.readUInt16BE(6);
+                const clientW = buf.readUInt16BE(8);
+                const clientH = buf.readUInt16BE(10);
+                handleFastBinaryTouch(targetSerial, actionByte, rawX, rawY, clientW, clientH);
+              }
+              return;
+            }
+          }
+          try {
+            const msg = JSON.parse(data.toString());
+            if (msg.type === 'ping') {
+              if (clientWs.readyState === 1) clientWs.send(JSON.stringify({ type: 'pong' }));
+              return;
+            }
+            if (msg.type === 'control-input' && clientWs._canControl) {
+              handleMessage({ ...msg, deviceId, serial: targetSerial });
+            }
+          } catch (e) {}
+        });
+
+        clientWs.on('close', () => removeDirectViewer(clientWs));
+        clientWs.on('error', () => removeDirectViewer(clientWs));
+        return;
+      }
+
+      // Primary Direct Video + Control + Audio WebSocket
+      if (!directViewers.has(targetSerial)) directViewers.set(targetSerial, new Set());
+      directViewers.get(targetSerial).add(clientWs);
+
+      console.log(`[DirectStream] ⚡ Direct viewer connected for ${targetSerial} (active direct viewers: ${directViewers.get(targetSerial).size})`);
+
+      try {
+        clientWs.send(JSON.stringify({
+          type: 'connection-established',
+          deviceId,
+          canControl: verified.canControl,
+          directHost: true,
+        }));
+      } catch (e) {}
+
+      const dims = deviceDimensions.get(targetSerial);
+      if (dims && dims.width && dims.height) {
+        try {
+          clientWs.send(JSON.stringify({ type: 'device-dimensions', deviceId, serial: targetSerial, width: dims.width, height: dims.height }));
+        } catch (e) {}
+      }
+
+      // Immediate warm keyframe (0ms first frame!)
+      const cached = cachedKeyframes.get(targetSerial);
+      if (cached && clientWs.readyState === 1) {
+        try { clientWs.send(cached); } catch (e) {}
+      }
+
+      wakePhone(targetSerial);
+      startStream(deviceId, targetSerial);
+      if (!cached) {
+        safeRequestKeyframe(targetSerial);
+      }
+
+      clientWs.on('message', (data, isBinary) => {
+        if (isBinary || Buffer.isBuffer(data)) {
+          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+          if (buf.length === 12 && buf[0] === 0x54 && buf[1] === 0x43) {
+            if (clientWs._canControl) {
+              const actionByte = buf[2];
+              const rawX = buf.readUInt16BE(4);
+              const rawY = buf.readUInt16BE(6);
+              const clientW = buf.readUInt16BE(8);
+              const clientH = buf.readUInt16BE(10);
+              handleFastBinaryTouch(targetSerial, actionByte, rawX, rawY, clientW, clientH);
+            }
+            return;
+          }
+        }
+
+        try {
+          const msg = JSON.parse(data.toString());
+          if (msg.type === 'ping') {
+            if (clientWs.readyState === 1) clientWs.send(JSON.stringify({ type: 'pong' }));
+            return;
+          }
+          if (msg.type === 'request-stream' || msg.type === 'start-stream') {
+            wakePhone(targetSerial);
+            startStream(deviceId, targetSerial);
+            if (!cachedKeyframes.get(targetSerial)) safeRequestKeyframe(targetSerial);
+            return;
+          }
+          if (msg.type === 'request-keyframe' || msg.type === 'refresh-stream') {
+            safeRequestKeyframe(targetSerial);
+            if (!activeStreams.has(targetSerial)) startStream(deviceId, targetSerial);
+            return;
+          }
+          if (msg.type === 'set-audio') {
+            if (msg.enabled) {
+              if (!directAudioEnabled.has(targetSerial)) directAudioEnabled.set(targetSerial, new Set());
+              directAudioEnabled.get(targetSerial).add(clientWs);
+              activeStreams.get(targetSerial)?.ensureAudio?.();
+            } else {
+              const aset = directAudioEnabled.get(targetSerial);
+              if (aset) {
+                aset.delete(clientWs);
+                if (aset.size === 0) directAudioEnabled.delete(targetSerial);
+              }
+              if ((!directAudioEnabled.has(targetSerial)) && !audioEnabledSerials.has(targetSerial)) {
+                activeStreams.get(targetSerial)?.stopAudio?.();
+              }
+            }
+            return;
+          }
+          if (msg.type === 'set-quality') {
+            handleMessage({ ...msg, deviceId, serial: targetSerial });
+            return;
+          }
+          if (
+            (msg.type === 'control-input' || msg.type === 'inject-camera-photo' || msg.type === 'mic-audio-stream' || msg.type === 'mic-audio-stop') &&
+            clientWs._canControl
+          ) {
+            handleMessage({ ...msg, deviceId, serial: targetSerial });
+          }
+        } catch (e) {}
+      });
+
+      clientWs.on('close', () => removeDirectViewer(clientWs));
+      clientWs.on('error', () => removeDirectViewer(clientWs));
+    } catch (err) {
+      try { clientWs.close(1011, 'Internal direct stream error'); } catch (e) {}
+    }
+  });
+
+  const listenOnPort = (port) => {
+    directHttpServer.once('error', (err) => {
+      if (err.code === 'EADDRINUSE' && port !== 0) {
+        listenOnPort(0);
+      } else {
+        console.warn('[DirectStream] Server listen warning:', err.message);
+      }
+    });
+    directHttpServer.listen(port, '127.0.0.1', () => {
+      const addr = directHttpServer.address();
+      const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      console.log(`[DirectStream] 🚀 Local Direct WebSocket Server listening on 127.0.0.1:${boundPort}`);
+      startCloudflaredTunnel(boundPort);
+    });
+  };
+  listenOnPort(DIRECT_STREAM_PORT);
+}
+
 // Periodic heartbeat with automatic multi-server failover
 async function sendHeartbeat() {
   if (!config.agentId) return;
@@ -2438,17 +2892,28 @@ async function sendHeartbeat() {
     const resp = await fetch(`${config.backendUrl}/api/agents/${config.agentId}/heartbeat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ organizationId: config.organizationId }),
+      body: JSON.stringify({
+        organizationId: config.organizationId,
+        directStreamUrl: directStreamUrl || undefined,
+      }),
     });
     if (resp.status === 403) {
       console.error('[Agent] ⛔ Agent access revoked by administrator. Stopping streams and exiting...');
       for (const s of activeStreams.values()) { try { s.stop(); } catch (e) {} }
       try { if (ws) ws.close(); } catch (e) {}
+      try { if (cloudflaredProc) cloudflaredProc.kill(); } catch (e) {}
+      try { if (directHttpServer) directHttpServer.close(); } catch (e) {}
       try { lockServer.close(); } catch (e) {}
       process.exit(0);
     }
     if (resp.ok) {
       consecutiveHeartbeatFailures = 0;
+      try {
+        const hbData = await resp.json();
+        if (hbData && hbData.directStreamKey && hbData.directStreamKey !== directStreamKey) {
+          directStreamKey = hbData.directStreamKey;
+        }
+      } catch (e) {}
     } else if (resp.status >= 502) {
       consecutiveHeartbeatFailures++;
     }
@@ -2466,7 +2931,7 @@ async function sendHeartbeat() {
 
 // Auto-update runner from cloud controller when idle so bridges stay in sync automatically
 async function checkAgentSelfUpdate() {
-  if (streamingToCloud.size > 0) return; // Never interrupt an active viewer stream
+  if (streamingToCloud.size > 0 || hasAnyDirectViewers()) return; // Never interrupt an active viewer stream
   try {
     const crypto = require('crypto');
     const resp = await fetch(`${config.backendUrl}/api/enrollment/download-runner`);
@@ -2495,8 +2960,10 @@ async function checkAgentSelfUpdate() {
 
 // Start agent
 console.log('[Agent] Initializing background polling loops (Device discovery every 5s)...');
+startDirectStreamServer();
 connectWebSocket();
 discoverAndSync();
+sendHeartbeat();
 setInterval(discoverAndSync, 5000);
 setInterval(sendHeartbeat, 10000);
 setTimeout(checkAgentSelfUpdate, 20000);

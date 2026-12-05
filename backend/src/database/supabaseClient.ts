@@ -82,6 +82,9 @@ export interface Agent {
   auth_token_hash: string;
   last_heartbeat: string;
   cloudflare_tunnel_id?: string;
+  direct_stream_url?: string;
+  direct_stream_updated_at?: string;
+  direct_stream_key?: string;
   created_at: string;
   updated_at: string;
 }

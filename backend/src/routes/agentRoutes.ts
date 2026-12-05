@@ -4,6 +4,7 @@ import { EnrollmentService } from '../services/enrollmentService';
 import { inMemoryDb } from '../database/supabaseClient';
 import { AccountSuspensionService } from '../services/trustSafety/AccountSuspensionService';
 import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
+import { ensureAgentDirectStreamKey, isValidDirectStreamUrl } from '../services/directStreamService';
 
 const router = Router();
 
@@ -72,7 +73,18 @@ router.post('/:id/heartbeat', (req: Request, res: Response) => {
   agent.last_heartbeat = new Date().toISOString();
   agent.updated_at = new Date().toISOString();
 
-  return res.json({ success: true, timestamp: agent.last_heartbeat });
+  // Host-Direct Streaming: record live Cloudflare Quick Tunnel URL reported by Windows agent
+  const directStreamKey = ensureAgentDirectStreamKey(agent);
+  if (isValidDirectStreamUrl(req.body?.directStreamUrl)) {
+    agent.direct_stream_url = req.body.directStreamUrl.trim();
+    agent.direct_stream_updated_at = agent.last_heartbeat;
+  }
+
+  return res.json({
+    success: true,
+    timestamp: agent.last_heartbeat,
+    directStreamKey,
+  });
 });
 
 // POST /api/agents/:id/revoke - Revoke a Windows agent

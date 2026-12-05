@@ -6,6 +6,7 @@ import { SecurityService } from '../services/securityService';
 import { inMemoryDb } from '../database/supabaseClient';
 import { config } from '../config';
 import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
+import { createDirectStreamUrl, isDirectStreamFresh } from '../services/directStreamService';
 
 const router = Router();
 
@@ -92,7 +93,16 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
     } catch (e) {}
   }
 
-  const streamWsUrl = `wss://${backendHost}/ws?token=${encodeURIComponent(streamToken)}&deviceId=${realDeviceId}`;
+  const contaboStreamWsUrl = `wss://${backendHost}/ws?token=${encodeURIComponent(streamToken)}&deviceId=${realDeviceId}`;
+  const directHost = !!(agent && isDirectStreamFresh(agent));
+  const streamWsUrl = directHost
+    ? createDirectStreamUrl(
+        agent!,
+        realDeviceId,
+        activeDevice.adb_serial,
+        result.permissions?.can_control ?? true
+      )
+    : contaboStreamWsUrl;
 
   // SECURITY: Sanitize device response to hide control activities
   const sanitized = SecurityService.sanitizeDeviceResponse(activeDevice, result.permissions);
@@ -101,10 +111,13 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
     ...sanitized,
     streamToken,
     streamWsUrl,
+    fallbackStreamWsUrl: contaboStreamWsUrl,
+    directHost,
     agent: agent ? {
       computerName: agent.computer_name,
       osVersion: agent.os_version,
       status: agent.status,
+      directHost,
     } : null,
   });
 });

@@ -330,25 +330,33 @@ for %%I in ("%NODE_BIN%") do set "NODE_DIR=%%~dpI"
 if exist "%NODE_DIR%npm.cmd" set "NPM_BIN=%NODE_DIR%npm.cmd"
 if not defined NPM_BIN set "NPM_BIN=npm"
 
-REM Verify ws and node-datachannel load cleanly before proceeding; install automatically if missing or broken
+REM Verify ws loads cleanly before proceeding; install automatically if missing or broken
 pushd "%VERTEX_DIR%"
-"%NODE_BIN%" -e "require('ws'); require('node-datachannel');" >nul 2>&1
+"%NODE_BIN%" -e "require('ws');" >nul 2>&1
 if %errorLevel% neq 0 (
-    echo [*] Installing low-latency WebSocket ^(ws^) + Direct WebRTC UDP P2P ^(node-datachannel^)...
-    call "%NPM_BIN%" install --no-save --no-audit --no-fund ws node-datachannel
-    "%NODE_BIN%" -e "require('ws'); require('node-datachannel');" >nul 2>&1
-    if %errorLevel% neq 0 (
-        echo [!] Retrying node-datachannel installation...
-        call "%NPM_BIN%" install --no-save --no-audit --no-fund --force ws node-datachannel
-    )
-    "%NODE_BIN%" -e "require('ws'); require('node-datachannel');" >nul 2>&1
+    echo [*] Installing high-speed WebSocket engine ^(ws^)...
+    call "%NPM_BIN%" install --no-save --no-audit --no-fund ws
+    "%NODE_BIN%" -e "require('ws');" >nul 2>&1
     if %errorLevel% equ 0 (
-        echo [OK] ws and node-datachannel installed and verified! Direct WebRTC UDP P2P enabled.
+        echo [OK] ws installed and verified!
     ) else (
-        echo [!] Warning: node-datachannel could not be verified. Agent will fall back to Dual WebSocket.
+        echo [!] Warning: ws could not be verified.
     )
 ) else (
-    echo [OK] ws and node-datachannel already installed and verified.
+    echo [OK] ws already installed and verified.
+)
+
+REM Ensure cloudflared.exe is present for zero-hop Host-Direct Streaming (0 video traffic through Contabo!)
+if not exist "%VERTEX_DIR%\\cloudflared.exe" (
+    echo [*] Downloading Cloudflare Tunnel ^(cloudflared.exe^) for Host-Direct Streaming...
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe' -OutFile '%VERTEX_DIR%\\cloudflared.exe' -UseBasicParsing" >nul 2>&1
+    if exist "%VERTEX_DIR%\\cloudflared.exe" (
+        echo [OK] cloudflared.exe ready for Host-Direct Streaming!
+    ) else (
+        echo [!] Warning: cloudflared.exe download deferred; agent will auto-retry in background.
+    )
+) else (
+    echo [OK] cloudflared.exe already installed.
 )
 popd
 

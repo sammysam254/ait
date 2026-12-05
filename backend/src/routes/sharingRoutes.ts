@@ -1,6 +1,8 @@
 import { Router, Request, Response } from 'express';
 import { authenticate } from '../middleware/auth';
 import { SharingService } from '../services/sharingService';
+import { inMemoryDb } from '../database/supabaseClient';
+import { createDirectStreamUrl, isDirectStreamFresh } from '../services/directStreamService';
 import { DeviceService } from '../services/deviceService';
 import { SecurityEventService } from '../services/trustSafety/SecurityEventService';
 
@@ -149,11 +151,23 @@ router.post('/public/:token/verify-pin', async (req: Request, res: Response) => 
     return res.status(401).json({ error: result.error });
   }
 
+  const sharedDevice = result.deviceId ? inMemoryDb.devices.get(result.deviceId) : undefined;
+  const sharedAgent = sharedDevice ? inMemoryDb.agents.get(sharedDevice.agent_id) : undefined;
+  const backendHost = process.env.STREAM_WS_HOST || 'api-streams.vertext.online';
+  const fallbackStreamWsUrl = `wss://${backendHost}/ws?token=${encodeURIComponent(result.sessionToken || '')}&deviceId=${result.deviceId}`;
+  const directHost = !!(sharedDevice && sharedAgent && isDirectStreamFresh(sharedAgent));
+  const streamWsUrl = directHost
+    ? createDirectStreamUrl(sharedAgent!, sharedDevice!.id, sharedDevice!.adb_serial, !!result.allowControl)
+    : fallbackStreamWsUrl;
+
   return res.json({
     success: true,
     sessionToken: result.sessionToken,
     deviceId: result.deviceId,
     allowControl: result.allowControl,
+    streamWsUrl,
+    fallbackStreamWsUrl,
+    directHost,
   });
 });
 

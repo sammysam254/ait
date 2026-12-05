@@ -27,6 +27,9 @@ export const PublicShareViewPage: React.FC = () => {
   const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [deviceId, setDeviceId] = useState<string | null>(null);
   const [canControl, setCanControl] = useState(false);
+  const [streamWsUrl, setStreamWsUrl] = useState<string | undefined>(undefined);
+  const [fallbackStreamWsUrl, setFallbackStreamWsUrl] = useState<string | undefined>(undefined);
+  const [directHost, setDirectHost] = useState(false);
 
   useEffect(() => {
     if (token) {
@@ -71,6 +74,9 @@ export const PublicShareViewPage: React.FC = () => {
         setSessionToken(res.sessionToken);
         setDeviceId(res.deviceId);
         setCanControl(res.allowControl);
+        setStreamWsUrl(res.streamWsUrl);
+        setFallbackStreamWsUrl(res.fallbackStreamWsUrl);
+        setDirectHost(!!res.directHost);
       } else {
         setPinError(res.error || 'Incorrect PIN.');
       }
@@ -181,6 +187,9 @@ export const PublicShareViewPage: React.FC = () => {
       shareDeviceId={deviceId}
       shareAllowControl={canControl}
       shareDeviceName={shareInfo?.deviceName}
+      shareStreamWsUrl={streamWsUrl}
+      shareFallbackWsUrl={fallbackStreamWsUrl}
+      shareDirectHost={directHost}
     />
   );
 };
