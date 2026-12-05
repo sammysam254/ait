@@ -1856,7 +1856,7 @@ function startStream(deviceId, targetSerial) {
       execFile(adbPath, ['-s', serial, 'shell', `rm -f ${remoteJarPath} 2>/dev/null || true`], () => {});
     },
     ensureAudio: () => {
-      if (active && streamingToCloud.has(serial) && !audioProc) {
+      if (active && hasAudioDemand(serial) && !audioProc) {
         startAudioPipeline();
       }
     },
@@ -2188,10 +2188,10 @@ function startStream(deviceId, targetSerial) {
         }
       });
 
-      // ─── PIPELINE 2: Opt-in Audio (ONLY starts when viewer clicks Audio ON — saves 1.54 Mbps raw PCM!) ─
-      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial)) {
+      // ─── PIPELINE 2: Live Audio (starts whenever any Host-Direct or Cloud viewer has audio enabled) ─
+      if (hasAudioDemand(serial)) {
         setTimeout(() => {
-          if (active && streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && !audioProc) startAudioPipeline();
+          if (active && hasAudioDemand(serial) && !audioProc) startAudioPipeline();
         }, 400);
       }
 
@@ -2283,7 +2283,7 @@ function startStream(deviceId, targetSerial) {
         audioProc.on('exit', (code) => {
           audioProc = null;
           audioSock = null;
-          if (active && streamingToCloud.has(serial)) {
+          if (active && hasAudioDemand(serial)) {
             // Audio crashed while viewer active → retry after 5s without touching video
             console.warn(`[Audio] scrcpy-audio exited (code: ${code}) for ${serial}. Retrying audio in 5s...`);
             setTimeout(() => startAudioPipeline(), 5000);
@@ -2293,7 +2293,7 @@ function startStream(deviceId, targetSerial) {
       } catch (audioErr) {
         // Audio pipeline failed to start → retry quietly, video is unaffected
         console.warn(`[Audio] Pipeline start failed for ${serial}: ${audioErr.message}. Retrying in 8s...`);
-        if (active && streamingToCloud.has(serial)) setTimeout(() => startAudioPipeline(), 8000);
+        if (active && hasAudioDemand(serial)) setTimeout(() => startAudioPipeline(), 8000);
       }
     })();
   }
@@ -2509,6 +2509,11 @@ function hasAnyDirectViewers() {
     if (set && set.size > 0) return true;
   }
   return false;
+}
+
+function hasAudioDemand(serial) {
+  const directSet = directAudioEnabled.get(serial);
+  return (directSet && directSet.size > 0) || (streamingToCloud.has(serial) && audioEnabledSerials.has(serial));
 }
 
 function sendVideoToDirectViewers(serial, payload, isKeyframe) {
