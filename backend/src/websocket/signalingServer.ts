@@ -600,6 +600,9 @@ export class SignalingServer {
           case 'webrtc-answer':
           case 'ice-candidate': {
             const devId = msg.deviceId || session.deviceId;
+            if (msg.type === 'webrtc-answer') {
+              console.log(`[WebRTC-Relay] Answer from agent -> viewer ${msg.viewerId || '?'} (device ${devId})`);
+            }
             if (devId) {
               const room = this.getRoom(devId);
               const altId = this.resolveAltDeviceId(devId, room);
@@ -975,6 +978,9 @@ export class SignalingServer {
           case 'webrtc-offer':
           case 'webrtc-answer':
           case 'ice-candidate': {
+            if (msg.type === 'webrtc-offer') {
+              console.log(`[WebRTC-Relay] Offer from viewer ${session.viewerId || '?'} -> agent=${!!agentSession} (device ${dev ? dev.id : deviceId})`);
+            }
             // Forward viewer WebRTC UDP signaling to the agent with viewerId + canonical deviceId/serial
             if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
               room.agent = agentSession;
