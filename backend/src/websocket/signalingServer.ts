@@ -625,6 +625,11 @@ export class SignalingServer {
             break;
           }
 
+          case 'webrtc-diag': {
+            console.log(`[WebRTC-Diag] agent=${session.agentId} viewer=${msg.viewerId || '?'} device=${msg.deviceId || '?'} reason=${msg.reason || 'unknown'}`);
+            break;
+          }
+
           case 'stream-metrics': {
             const devId = msg.deviceId || session.deviceId;
             if (devId) {

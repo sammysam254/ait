@@ -1052,12 +1052,24 @@ function closeWebRtcPeersForSerial(serial) {
   }
 }
 
+function reportWebRtcDiag(viewerId, deviceId, reason) {
+  if (ws && ws.readyState === 1) {
+    try { ws.send(JSON.stringify({ type: 'webrtc-diag', viewerId, deviceId, reason: String(reason).slice(0, 200) })); } catch (e) {}
+  }
+}
+
 function handleWebRtcOffer(msg) {
-  const rtc = loadWebRtcEngine(agentDir);
-  if (!rtc) return;
   const { viewerId, deviceId, serial, sdp } = msg;
+  const rtc = loadWebRtcEngine(agentDir);
+  if (!rtc) {
+    reportWebRtcDiag(viewerId, deviceId, `no-node-datachannel (agentDir=${agentDir})`);
+    return;
+  }
   const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
-  if (!viewerId || !targetSerial || !sdp) return;
+  if (!viewerId || !targetSerial || !sdp) {
+    reportWebRtcDiag(viewerId, deviceId, `missing-fields (serial=${targetSerial}, hasSdp=${!!sdp})`);
+    return;
+  }
 
   closeWebRtcPeer(viewerId);
 
@@ -1145,6 +1157,7 @@ function handleWebRtcOffer(msg) {
     pc.setRemoteDescription(sdp, 'offer');
   } catch (err) {
     console.warn(`[WebRTC] Offer failed for ${targetSerial}:`, err.message);
+    reportWebRtcDiag(viewerId, deviceId, `offer-exception: ${err.message}`);
     closeWebRtcPeer(viewerId);
   }
 }
