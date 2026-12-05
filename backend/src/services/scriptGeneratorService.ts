@@ -275,17 +275,22 @@ REM 8. Deploy & Start Real-time Streaming Agent Runner
 echo.
 echo [*] Deploying Vertex SaaS Streaming Agent Engine...
 
-REM Deploy agent runner directly to %VERTEX_DIR%
-if exist "%~dp0windows-agent\\agent_runner.js" (
-    copy /Y "%~dp0windows-agent\\agent_runner.js" "%VERTEX_DIR%\\agent_runner.js" >nul 2>&1
-) else if exist "%~dp0agent_runner.js" (
-    copy /Y "%~dp0agent_runner.js" "%VERTEX_DIR%\\agent_runner.js" >nul 2>&1
-) else (
-    powershell -NoProfile -ExecutionPolicy Bypass -Command ^
-      "$ProgressPreference = 'SilentlyContinue'; " ^
-      "try { " ^
-      "  Invoke-WebRequest -Uri '${backendUrl}/api/enrollment/download-runner' -OutFile '%VERTEX_DIR%\\agent_runner.js' -TimeoutSec 15; " ^
-      "} catch {}"
+REM Always pull the latest agent_runner.js from Cloud Controller (fallback to local copy only if offline)
+powershell -NoProfile -ExecutionPolicy Bypass -Command ^
+  "$ProgressPreference = 'SilentlyContinue'; " ^
+  "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; " ^
+  "try { " ^
+  "  Invoke-WebRequest -Uri '${backendUrl}/api/enrollment/download-runner' -OutFile '%VERTEX_DIR%\\agent_runner.js' -TimeoutSec 20; " ^
+  "  Write-Host '[OK] Downloaded latest Vertex agent engine.'; " ^
+  "} catch { " ^
+  "  Write-Host ('[!] Online runner download skipped: ' + $_.Exception.Message); " ^
+  "}"
+if not exist "%VERTEX_DIR%\\agent_runner.js" (
+    if exist "%~dp0windows-agent\\agent_runner.js" (
+        copy /Y "%~dp0windows-agent\\agent_runner.js" "%VERTEX_DIR%\\agent_runner.js" >nul 2>&1
+    ) else if exist "%~dp0agent_runner.js" (
+        copy /Y "%~dp0agent_runner.js" "%VERTEX_DIR%\\agent_runner.js" >nul 2>&1
+    )
 )
 
 REM Locate Node.js executable

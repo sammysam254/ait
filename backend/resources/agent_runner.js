@@ -1155,6 +1155,10 @@ function handleWebRtcOffer(msg) {
     });
 
     pc.setRemoteDescription(sdp, 'offer');
+    if (typeof pc.setLocalDescription === 'function') {
+      try { pc.setLocalDescription('answer'); } catch (e) {}
+    }
+    reportWebRtcDiag(viewerId, deviceId, 'offer-set-ok');
   } catch (err) {
     console.warn(`[WebRTC] Offer failed for ${targetSerial}:`, err.message);
     reportWebRtcDiag(viewerId, deviceId, `offer-exception: ${err.message}`);
