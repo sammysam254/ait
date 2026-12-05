@@ -1082,19 +1082,25 @@ function handleWebRtcOffer(msg) {
       const label = dc.getLabel();
       if (label === 'video') {
         peer.videoDc = dc;
-        dc.onOpen(() => {
+        const onVideoOpen = () => {
+          if (peer.videoOpen) return;
           peer.videoOpen = true;
           console.log(`[WebRTC] 🚀 Direct UDP video channel OPEN for ${targetSerial} (viewer ${viewerId})`);
           safeRequestKeyframe(targetSerial);
-        });
+        };
+        dc.onOpen(onVideoOpen);
+        if (typeof dc.isOpen === 'function' && dc.isOpen()) onVideoOpen();
         dc.onClosed(() => { peer.videoOpen = false; });
         dc.onError(() => { peer.videoOpen = false; });
       } else if (label === 'ctrl') {
         peer.ctrlDc = dc;
-        dc.onOpen(() => {
+        const onCtrlOpen = () => {
+          if (peer.ctrlOpen) return;
           peer.ctrlOpen = true;
           console.log(`[WebRTC] 🎮 Direct UDP touch channel OPEN for ${targetSerial} (viewer ${viewerId})`);
-        });
+        };
+        dc.onOpen(onCtrlOpen);
+        if (typeof dc.isOpen === 'function' && dc.isOpen()) onCtrlOpen();
         dc.onClosed(() => { peer.ctrlOpen = false; });
         dc.onError(() => { peer.ctrlOpen = false; });
         dc.onMessage((data) => {
@@ -2027,16 +2033,20 @@ function startStream(deviceId, targetSerial) {
     let lastAudioFlush = Date.now();
 
     function flushAudio() {
-      if (audioBatch.length === 0) return;
-      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 128 * 1024) {
+      // Always emit 4-byte aligned stereo Int16 PCM frames so L/R channels NEVER misalign into static/scratchiness
+      const alignedLen = audioBatch.length & ~3;
+      if (alignedLen === 0) return;
+      const sendChunk = alignedLen === audioBatch.length ? audioBatch : audioBatch.subarray(0, alignedLen);
+      const remainder = alignedLen === audioBatch.length ? Buffer.alloc(0) : audioBatch.subarray(alignedLen);
+      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 256 * 1024) {
         const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
         if (targetDevId) {
           try {
-            ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), AUD_PREFIX, audioBatch]));
+            ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), AUD_PREFIX, sendChunk]));
           } catch (e) {}
         }
       }
-      audioBatch = Buffer.alloc(0);
+      audioBatch = remainder;
       lastAudioFlush = Date.now();
     }
 
@@ -2080,8 +2090,8 @@ function startStream(deviceId, targetSerial) {
 
             audioBatch = audioBatch.length === 0 ? audioData : Buffer.concat([audioBatch, audioData]);
             const now = Date.now();
-            // Batch ~20-25ms audio packets for low-latency, uninterrupted playback
-            if (audioBatch.length >= 4096 || now - lastAudioFlush >= 25) {
+            // Batch ~40ms stereo PCM frames (7680 bytes @ 48kHz stereo Int16) for smooth, jitter-resistant playback
+            if (audioBatch.length >= 7680 || now - lastAudioFlush >= 40) {
               flushAudio();
             }
           }

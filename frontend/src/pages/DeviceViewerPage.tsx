@@ -323,7 +323,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             numFrames: e.data.numFrames,
             offset: 0
           });
-          if (!this._primed && this._queue.length >= 2) {
+          if (!this._primed && this._queue.length >= 3) {
             this._primed = true;
           }
         };
@@ -1385,12 +1385,28 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             }
             return;
           } else if (msg.type === 'webrtc-answer' && msg.sdp && rtcPcRef.current) {
-            rtcPcRef.current.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).catch((e) => {
+            rtcPcRef.current.setRemoteDescription({ type: 'answer', sdp: msg.sdp }).then(() => {
+              const queued = (rtcPcRef.current as any)?._pendingCandidates;
+              if (Array.isArray(queued) && rtcPcRef.current) {
+                for (const c of queued) {
+                  rtcPcRef.current.addIceCandidate(c).catch(() => { });
+                }
+                (rtcPcRef.current as any)._pendingCandidates = [];
+              }
+            }).catch((e) => {
               console.warn('[WebRTC] setRemoteDescription warning:', e);
             });
             return;
           } else if (msg.type === 'ice-candidate' && msg.candidate && rtcPcRef.current) {
-            rtcPcRef.current.addIceCandidate({ candidate: msg.candidate, sdpMid: msg.sdpMid || '0' }).catch(() => { });
+            const candObj = { candidate: msg.candidate, sdpMid: msg.sdpMid || '0' };
+            if (!rtcPcRef.current.remoteDescription) {
+              if (!Array.isArray((rtcPcRef.current as any)._pendingCandidates)) {
+                (rtcPcRef.current as any)._pendingCandidates = [];
+              }
+              (rtcPcRef.current as any)._pendingCandidates.push(candObj);
+            } else {
+              rtcPcRef.current.addIceCandidate(candObj).catch(() => { });
+            }
             return;
           } else if (msg.type === 'subscription-expired') {
             setStatus('subscription-expired');
