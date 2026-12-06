@@ -2280,22 +2280,22 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const row2 = 'asdfghjkl';
     const row3 = 'zxcvbnm';
 
-    // Default calibrated for modern 20:9 Android Gboard (e.g. BLU B160V 720x1600):
-    // Row 1 (q..p) = 0.735, Row 2 (a..l) = 0.800, Row 3 (z..m) = 0.865, Row 4 (Space/Enter) = 0.925
+    // Default calibrated for 20:9 Android Gboard with 3-button nav bar (keeps Row 4 Spacebar safely above Home button):
+    // Row 1 (q..p) = 0.695, Row 2 (a..l) = 0.758, Row 3 (z..m / Backspace) = 0.821, Row 4 (Space / Enter) = 0.884
     const cal = oskCalRef.current;
-    const r1Y = cal ? cal.row1Y : 0.735;
-    const rStep = cal ? cal.rowStepY : 0.064;
+    const r1Y = cal ? cal.row1Y : 0.695;
+    const rStep = cal ? cal.rowStepY : 0.063;
     const r2Y = r1Y + rStep;
     const r3Y = r1Y + rStep * 2;
-    const r4Y = Math.min(0.96, r1Y + rStep * 3);
+    const r4Y = Math.min(0.92, r1Y + rStep * 3);
 
     const lookupPos = (k: string): { nx: number; ny: number } | null => {
-      if (k === 'Backspace') return { nx: 0.925, ny: r3Y };
-      if (k === 'Enter') return { nx: 0.91, ny: r4Y };
+      if (k === 'Backspace') return { nx: 0.915, ny: r3Y };
+      if (k === 'Enter') return { nx: 0.905, ny: r4Y };
       if (k === ' ') return { nx: 0.50, ny: r4Y };
       if (k === ',') return { nx: 0.22, ny: r4Y };
       if (k === '.') return { nx: 0.78, ny: r4Y };
-      if (k === 'Shift') return { nx: 0.075, ny: r3Y };
+      if (k === 'Shift') return { nx: 0.08, ny: r3Y };
       const i1 = row1.indexOf(k);
       if (i1 !== -1) return { nx: 0.05 + i1 * 0.10, ny: r1Y };
       const i2 = row2.indexOf(k);
@@ -2332,12 +2332,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     return true;
   };
 
-  const toggleOnScreenKb = () => {
+  const toggleOnScreenKb = (e?: React.MouseEvent<HTMLButtonElement>) => {
+    // Blur button immediately so pressing Space or Enter NEVER re-triggers the toggle button!
+    if (e?.currentTarget) {
+      try { e.currentTarget.blur(); } catch { }
+    }
     setUseOnScreenKb((prev) => {
       const next = !prev;
       try { localStorage.setItem('vtx_osk_mode', next ? '1' : '0'); } catch { }
       return next;
     });
+    setTimeout(() => {
+      try { overlayRef.current?.focus(); } catch { }
+    }, 0);
   };
 
   // Physical external computer keyboard typing listener:
@@ -2360,15 +2367,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
       if (e.key === 'Backspace') {
         e.preventDefault();
+        e.stopPropagation();
         tapOnScreenKey('Backspace');
       } else if (e.key === 'Enter') {
         e.preventDefault();
+        e.stopPropagation();
         tapOnScreenKey('Enter');
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
+        e.stopPropagation();
         tapOnScreenKey(' ');
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
+        e.stopPropagation();
         tapOnScreenKey(e.key);
       }
     };
