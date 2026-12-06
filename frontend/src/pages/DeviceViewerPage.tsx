@@ -251,6 +251,17 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
   const [showKeyboardInput, setShowKeyboardInput] = useState(false);
+  const [useOnScreenKb, setUseOnScreenKb] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('vtx_osk_mode');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const useOnScreenKbRef = useRef<boolean>(useOnScreenKb);
+  useOnScreenKbRef.current = useOnScreenKb;
+  const oskQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [textInput, setTextInput] = useState('');
   const [showSideControls, setShowSideControls] = useState(true);
   const [isRefreshingStream, setIsRefreshingStream] = useState(false);
@@ -2227,8 +2238,69 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
   }, [canControl]);
 
+  // Map physical PC keyboard keys to touch taps on the phone's portrait QWERTY on-screen keyboard (Gboard/AOSP layout)
+  const tapOnScreenKey = (rawKey: string): boolean => {
+    const deviceWidth = streamDimensions?.width || videoRef.current?.videoWidth || device?.screen_width || 720;
+    const deviceHeight = streamDimensions?.height || videoRef.current?.videoHeight || device?.screen_height || 1600;
+    if (deviceWidth > deviceHeight) return false; // Portrait QWERTY only; fall back in landscape
+
+    const row1 = 'qwertyuiop';
+    const row2 = 'asdfghjkl';
+    const row3 = 'zxcvbnm';
+
+    const lookupPos = (k: string): { nx: number; ny: number } | null => {
+      if (k === 'Backspace') return { nx: 0.925, ny: 0.825 };
+      if (k === 'Enter') return { nx: 0.91, ny: 0.90 };
+      if (k === ' ') return { nx: 0.50, ny: 0.90 };
+      if (k === ',') return { nx: 0.22, ny: 0.90 };
+      if (k === '.') return { nx: 0.78, ny: 0.90 };
+      if (k === 'Shift') return { nx: 0.075, ny: 0.825 };
+      const i1 = row1.indexOf(k);
+      if (i1 !== -1) return { nx: 0.05 + i1 * 0.10, ny: 0.675 };
+      const i2 = row2.indexOf(k);
+      if (i2 !== -1) return { nx: 0.10 + i2 * 0.10, ny: 0.750 };
+      const i3 = row3.indexOf(k);
+      if (i3 !== -1) return { nx: 0.20 + i3 * 0.10, ny: 0.825 };
+      return null;
+    };
+
+    const isUpperAlpha = rawKey.length === 1 && rawKey >= 'A' && rawKey <= 'Z';
+    const targetPos = lookupPos(isUpperAlpha ? rawKey.toLowerCase() : rawKey);
+    if (!targetPos) return false;
+
+    const enqueueTap = (nx: number, ny: number) => {
+      const x = Math.round(nx * deviceWidth);
+      const y = Math.round(ny * deviceHeight);
+      oskQueueRef.current = oskQueueRef.current.then(
+        () =>
+          new Promise<void>((resolve) => {
+            sendBinaryTouchRef.current(0, x, y, deviceWidth, deviceHeight);
+            setTimeout(() => {
+              sendBinaryTouchRef.current(1, x, y, deviceWidth, deviceHeight);
+              setTimeout(resolve, 18);
+            }, 28);
+          })
+      );
+    };
+
+    if (isUpperAlpha) {
+      const shiftPos = lookupPos('Shift')!;
+      enqueueTap(shiftPos.nx, shiftPos.ny);
+    }
+    enqueueTap(targetPos.nx, targetPos.ny);
+    return true;
+  };
+
+  const toggleOnScreenKb = () => {
+    setUseOnScreenKb((prev) => {
+      const next = !prev;
+      try { localStorage.setItem('vtx_osk_mode', next ? '1' : '0'); } catch { }
+      return next;
+    });
+  };
+
   // Physical external computer keyboard typing listener: catches keystrokes globally
-  // and routes them directly to the remote Android device
+  // and routes them to the phone's on-screen keyboard (when OSK mode is ON) or direct input
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
       if (!canControl) return;
@@ -2246,13 +2318,17 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
       if (e.key === 'Backspace') {
         e.preventDefault();
-        sendInput('key_event', { keyCode: 67 }); // AKEYCODE_DEL
+        if (!useOnScreenKbRef.current || !tapOnScreenKey('Backspace')) {
+          sendInput('key_event', { keyCode: 67 }); // AKEYCODE_DEL
+        }
       } else if (e.key === 'Delete') {
         e.preventDefault();
         sendInput('key_event', { keyCode: 112 }); // AKEYCODE_FORWARD_DEL
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        sendInput('key_event', { keyCode: 66 }); // AKEYCODE_ENTER
+        if (!useOnScreenKbRef.current || !tapOnScreenKey('Enter')) {
+          sendInput('key_event', { keyCode: 66 }); // AKEYCODE_ENTER
+        }
       } else if (e.key === 'Tab') {
         e.preventDefault();
         sendInput('key_event', { keyCode: 61 }); // AKEYCODE_TAB
@@ -2261,7 +2337,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         sendInput('key_event', { keyCode: 111 }); // AKEYCODE_ESCAPE
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
-        sendInput('key_event', { keyCode: 62 }); // AKEYCODE_SPACE
+        if (!useOnScreenKbRef.current || !tapOnScreenKey(' ')) {
+          sendInput('key_event', { keyCode: 62 }); // AKEYCODE_SPACE
+        }
       } else if (e.key === 'ArrowUp') {
         e.preventDefault();
         sendInput('key_event', { keyCode: 19 });
@@ -2279,7 +2357,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         sendInput('key_event', { keyCode: 3 }); // AKEYCODE_HOME
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        sendInput('text', { text: e.key });
+        if (!useOnScreenKbRef.current || !tapOnScreenKey(e.key)) {
+          sendInput('text', { text: e.key });
+        }
       }
     };
 
@@ -2400,6 +2480,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           >
             {!isMuted ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
             <span className="hidden sm:inline">{!isMuted ? 'Audio: LIVE' : 'Audio: MUTED'}</span>
+          </button>
+
+          <button
+            onClick={toggleOnScreenKb}
+            disabled={!canControl}
+            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${useOnScreenKb
+              ? 'bg-emerald-600/25 text-emerald-300 border border-emerald-500/40'
+              : 'bg-gray-800 text-gray-400 hover:text-gray-200 border border-gray-700'
+              }`}
+            title={useOnScreenKb ? 'PC keyboard taps the phone on-screen QWERTY keyboard (click to switch to direct text)' : 'PC keyboard sends direct text (click to tap phone on-screen keyboard)'}
+          >
+            <Keyboard className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">{useOnScreenKb ? 'OSK: ON' : 'OSK: OFF'}</span>
           </button>
 
           <button
