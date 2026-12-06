@@ -665,6 +665,8 @@ export class ApiService {
       publicKey: string;
       email: string;
       plan: string;
+      isProratedUpgrade?: boolean;
+      prorationQuote?: any;
     }>('/subscription/initialize-paystack', {
       method: 'POST',
       body: JSON.stringify({ plan }),

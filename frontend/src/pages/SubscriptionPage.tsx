@@ -105,7 +105,7 @@ export const SubscriptionPage: React.FC = () => {
           setSubData(verifyRes.status);
           setFeedback({
             type: 'success',
-            message: `✅ Payment confirmed! Your ${plan.toUpperCase()} subscription is active for 30 days and all device streams are unlocked immediately.`,
+            message: verifyRes.message || `✅ Payment confirmed! Your ${plan.toUpperCase()} subscription is active and all device streams are unlocked immediately.`,
           });
           setActionLoading(null);
           return true;
@@ -181,8 +181,9 @@ export const SubscriptionPage: React.FC = () => {
         metadata: {
           organization_id: subData?.organizationId || user?.organizationId,
           plan: plan,
+          is_prorated_upgrade: !!initData.isProratedUpgrade,
           custom_fields: [
-            { display_name: 'Plan', variable_name: 'plan', value: plan },
+            { display_name: 'Plan', variable_name: 'plan', value: initData.isProratedUpgrade ? `${plan} (prorated upgrade)` : plan },
             { display_name: 'User', variable_name: 'user_email', value: user?.email },
           ],
         },
@@ -222,6 +223,7 @@ export const SubscriptionPage: React.FC = () => {
   const isSuperAdmin = user?.email === 'sammyseth260@gmail.com';
   const starterPrice = subData?.starterPriceUsd ?? 80;
   const enterprisePrice = subData?.enterprisePriceUsd ?? 100;
+  const upgradeQuote = subData?.enterpriseUpgradeQuote?.eligible ? subData.enterpriseUpgradeQuote : null;
   const hasCustomStarter = starterPrice !== 80;
   const hasCustomEnterprise = enterprisePrice !== 100;
   const pricingNote = subData?.pricingNote;
@@ -498,12 +500,50 @@ export const SubscriptionPage: React.FC = () => {
                   )}
                 </div>
                 <h3 className="text-lg font-bold text-white">Enterprise</h3>
-                <div className="text-3xl font-extrabold text-white flex items-baseline gap-2">
-                  ${enterprisePrice}<span className="text-xs font-normal text-gray-400"> / month</span>
-                  {hasCustomEnterprise && (
-                    <span className="text-xs line-through text-gray-500 font-normal">$100</span>
-                  )}
-                </div>
+                {upgradeQuote ? (
+                  <div className="space-y-2.5">
+                    <div className="text-3xl font-extrabold text-emerald-400 flex items-baseline gap-2">
+                      ${upgradeQuote.proratedDueUsd}
+                      <span className="text-xs font-semibold text-emerald-300">upgrade difference today</span>
+                    </div>
+                    <div className="p-3 rounded-2xl bg-gray-950/75 border border-emerald-500/30 text-[11px] space-y-1.5">
+                      <div className="font-bold text-emerald-300 flex items-center justify-between">
+                        <span>Fair Prorated Upgrade</span>
+                        <span className="text-gray-400 font-normal">
+                          {upgradeQuote.daysRemaining} of {upgradeQuote.totalCycleDays} days left
+                        </span>
+                      </div>
+                      <div className="flex justify-between text-gray-300">
+                        <span>Enterprise ({upgradeQuote.daysRemaining}d remaining)</span>
+                        <span className="font-mono">${upgradeQuote.targetRemainingCostUsd}</span>
+                      </div>
+                      <div className="flex justify-between text-emerald-400">
+                        <span>Unused credit from ${upgradeQuote.currentPlanPaidUsd} Starter</span>
+                        <span className="font-mono">-${upgradeQuote.unusedCreditUsd}</span>
+                      </div>
+                      <div className="pt-1.5 border-t border-gray-800 flex justify-between font-bold text-white">
+                        <span>Pay today to unlock 30 devices</span>
+                        <span className="font-mono text-emerald-400">${upgradeQuote.proratedDueUsd}</span>
+                      </div>
+                      {upgradeQuote.preservedRenewalDate && (
+                        <div className="text-[10px] text-gray-400 pt-0.5">
+                          Renewal date stays{' '}
+                          <span className="text-white font-semibold">
+                            {new Date(upgradeQuote.preservedRenewalDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                          </span>{' '}
+                          (${enterprisePrice}/mo thereafter).
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="text-3xl font-extrabold text-white flex items-baseline gap-2">
+                    ${enterprisePrice}<span className="text-xs font-normal text-gray-400"> / month</span>
+                    {hasCustomEnterprise && (
+                      <span className="text-xs line-through text-gray-500 font-normal">$100</span>
+                    )}
+                  </div>
+                )}
                 {hasCustomEnterprise && pricingNote && (
                   <p className="text-[11px] text-amber-400 font-medium">Note: {pricingNote}</p>
                 )}
@@ -542,7 +582,11 @@ export const SubscriptionPage: React.FC = () => {
               >
                 <CreditCard className="h-4 w-4" />
                 <span>
-                  {actionLoading === 'pay-enterprise' ? 'Opening Paystack...' : `Pay $${enterprisePrice} / mo via Paystack`}
+                  {actionLoading === 'pay-enterprise'
+                    ? 'Opening Paystack...'
+                    : upgradeQuote
+                      ? `Upgrade Now — Pay $${upgradeQuote.proratedDueUsd} Today`
+                      : `Pay $${enterprisePrice} / mo via Paystack`}
                 </span>
               </button>
             </div>

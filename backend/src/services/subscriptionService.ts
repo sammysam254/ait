@@ -109,7 +109,97 @@ export const SUBSCRIPTION_TERMS = [
   },
 ];
 
+export interface ProratedUpgradeQuote {
+  eligible: boolean;
+  fromPlan: string;
+  toPlan: 'enterprise';
+  totalCycleDays: number;
+  daysRemaining: number;
+  daysUsed: number;
+  currentPlanPaidUsd: number;
+  targetPlanPriceUsd: number;
+  unusedCreditUsd: number;
+  targetRemainingCostUsd: number;
+  proratedDueUsd: number;
+  preservedRenewalDate: string | null;
+}
+
 export class SubscriptionService {
+  private static round2(val: number): number {
+    return Math.round(val * 100) / 100;
+  }
+
+  /**
+   * Computes a fair prorated mid-cycle upgrade quote when an active paid Starter subscriber
+   * upgrades to Enterprise before their renewal date.
+   * Formula:
+   *   unusedCredit = currentPlanPaidUsd * (daysRemaining / totalCycleDays)
+   *   targetRemainingCost = enterprisePriceUsd * (daysRemaining / totalCycleDays)
+   *   proratedDue = targetRemainingCost - unusedCredit
+   * Existing billing renewal date (current_period_end) stays unchanged.
+   */
+  static getUpgradeQuote(org: Organization | undefined, targetPlan: 'starter' | 'enterprise'): ProratedUpgradeQuote {
+    const empty: ProratedUpgradeQuote = {
+      eligible: false,
+      fromPlan: org?.plan || 'starter',
+      toPlan: 'enterprise',
+      totalCycleDays: 30,
+      daysRemaining: 0,
+      daysUsed: 0,
+      currentPlanPaidUsd: 0,
+      targetPlanPriceUsd: this.getPlanPriceForOrg(org, 'enterprise'),
+      unusedCreditUsd: 0,
+      targetRemainingCostUsd: 0,
+      proratedDueUsd: this.getPlanPriceForOrg(org, 'enterprise'),
+      preservedRenewalDate: null,
+    };
+
+    if (!org || targetPlan !== 'enterprise') return empty;
+    if (org.subscription_status !== 'active') return empty;
+    if (org.plan !== 'starter' && org.plan !== 'pro') return empty;
+    if (!org.current_period_end) return empty;
+
+    const nowMs = Date.now();
+    const endMs = new Date(org.current_period_end).getTime();
+    if (Number.isNaN(endMs) || endMs <= nowMs) return empty;
+
+    const rawStartMs = org.current_period_start ? new Date(org.current_period_start).getTime() : NaN;
+    const totalCycleDays =
+      !Number.isNaN(rawStartMs) && endMs > rawStartMs
+        ? Math.max(1, Math.min(365, Math.round((endMs - rawStartMs) / (24 * 3600 * 1000))))
+        : 30;
+    const daysRemaining = Math.max(1, Math.min(totalCycleDays, Math.ceil((endMs - nowMs) / (24 * 3600 * 1000))));
+    const daysUsed = Math.max(0, totalCycleDays - daysRemaining);
+    const remainingRatio = daysRemaining / totalCycleDays;
+
+    const starterEffectiveUsd = this.getPlanPriceForOrg(org, 'starter');
+    const currentPlanPaidUsd =
+      typeof org.last_payment_amount === 'number' && org.last_payment_amount > 0
+        ? org.last_payment_amount
+        : starterEffectiveUsd;
+    const targetPlanPriceUsd = this.getPlanPriceForOrg(org, 'enterprise');
+
+    const unusedCreditUsd = this.round2(currentPlanPaidUsd * remainingRatio);
+    const targetRemainingCostUsd = this.round2(targetPlanPriceUsd * remainingRatio);
+    const rawDiff = this.round2(targetRemainingCostUsd - unusedCreditUsd);
+    // Fair floor: at least $1 USD when upgrading to a higher tier mid-cycle
+    const proratedDueUsd = Math.max(1, rawDiff);
+
+    return {
+      eligible: true,
+      fromPlan: org.plan,
+      toPlan: 'enterprise',
+      totalCycleDays,
+      daysRemaining,
+      daysUsed,
+      currentPlanPaidUsd: this.round2(currentPlanPaidUsd),
+      targetPlanPriceUsd: this.round2(targetPlanPriceUsd),
+      unusedCreditUsd,
+      targetRemainingCostUsd,
+      proratedDueUsd,
+      preservedRenewalDate: org.current_period_end,
+    };
+  }
   /**
    * Calculate effective plan price for an organization (with custom overrides or +/- adjustments)
    */
@@ -252,6 +342,7 @@ export class SubscriptionService {
 
     const starterPriceUsd = this.getPlanPriceForOrg(org, 'starter');
     const enterprisePriceUsd = this.getPlanPriceForOrg(org, 'enterprise');
+    const enterpriseUpgradeQuote = this.getUpgradeQuote(org, 'enterprise');
 
     return {
       organizationId,
@@ -275,6 +366,7 @@ export class SubscriptionService {
       pricingNote: org?.pricing_note || null,
       starterPriceUsd,
       enterprisePriceUsd,
+      enterpriseUpgradeQuote,
       contactPhone: '+254706499848',
       terms: SUBSCRIPTION_TERMS,
       plans: SUBSCRIPTION_PLANS,
@@ -363,7 +455,19 @@ export class SubscriptionService {
    * The backend converts the figure to KES sub-units for Paystack.
    */
   public static readonly USD_TO_KES_RATE = 134;
-  private static pendingReferences: Map<string, { organizationId: string; plan: 'starter' | 'enterprise'; email: string; createdAt: number }> = new Map();
+  private static pendingReferences: Map<
+    string,
+    {
+      organizationId: string;
+      plan: 'starter' | 'enterprise';
+      email: string;
+      createdAt: number;
+      isProratedUpgrade: boolean;
+      expectedUsd: number;
+      preservedRenewalDate: string | null;
+      prorationQuote?: ProratedUpgradeQuote;
+    }
+  > = new Map();
 
   static lookupPendingReference(reference: string) {
     return this.pendingReferences.get(reference);
@@ -387,14 +491,37 @@ export class SubscriptionService {
     organizationId: string,
     userEmail: string,
     plan: 'starter' | 'enterprise'
-  ): { reference: string; amountCents: number; amountUsd: number; amountKes: number; currency: string; publicKey: string; email: string; plan: string } {
+  ): {
+    reference: string;
+    amountCents: number;
+    amountUsd: number;
+    amountKes: number;
+    currency: string;
+    publicKey: string;
+    email: string;
+    plan: string;
+    isProratedUpgrade: boolean;
+    prorationQuote?: ProratedUpgradeQuote;
+  } {
     const org = inMemoryDb.organizations.get(organizationId);
-    const amountUsd = this.getPlanPriceForOrg(org, plan);
+    const upgradeQuote = this.getUpgradeQuote(org, plan);
+    const isProratedUpgrade = upgradeQuote.eligible;
+    const amountUsd = isProratedUpgrade ? upgradeQuote.proratedDueUsd : this.getPlanPriceForOrg(org, plan);
     const amountKes = Math.round(amountUsd * this.USD_TO_KES_RATE);
     const amountCents = Math.round(amountKes * 100); // Paystack takes currency sub-units (1 KES = 100 cents)
-    const reference = `VTX_${plan.toUpperCase()}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const refTag = isProratedUpgrade ? `UPGRADE_${plan.toUpperCase()}` : plan.toUpperCase();
+    const reference = `VTX_${refTag}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
 
-    this.pendingReferences.set(reference, { organizationId, plan, email: userEmail, createdAt: Date.now() });
+    this.pendingReferences.set(reference, {
+      organizationId,
+      plan,
+      email: userEmail,
+      createdAt: Date.now(),
+      isProratedUpgrade,
+      expectedUsd: amountUsd,
+      preservedRenewalDate: upgradeQuote.preservedRenewalDate,
+      prorationQuote: isProratedUpgrade ? upgradeQuote : undefined,
+    });
     // Prune stale pending references (>24h)
     const cutoff = Date.now() - 24 * 3600 * 1000;
     for (const [k, v] of this.pendingReferences.entries()) {
@@ -410,6 +537,8 @@ export class SubscriptionService {
       publicKey: config.paystack.publicKey,
       email: userEmail,
       plan,
+      isProratedUpgrade,
+      prorationQuote: isProratedUpgrade ? upgradeQuote : undefined,
     };
   }
 
@@ -421,7 +550,7 @@ export class SubscriptionService {
     userId: string,
     reference: string,
     expectedPlan: 'starter' | 'enterprise'
-  ): Promise<{ success: boolean; organization?: Organization; error?: string }> {
+  ): Promise<{ success: boolean; organization?: Organization; isProratedUpgrade?: boolean; error?: string }> {
     const org = inMemoryDb.organizations.get(organizationId);
     if (!org) {
       return { success: false, error: 'Organization not found.' };
@@ -430,7 +559,7 @@ export class SubscriptionService {
     // Idempotency: if this exact reference was already confirmed (e.g. webhook + frontend callback race), return success immediately without double-crediting
     if (org.last_payment_reference === reference && org.subscription_status === 'active') {
       this.pendingReferences.delete(reference);
-      return { success: true, organization: org };
+      return { success: true, organization: org, isProratedUpgrade: String(reference).includes('_UPGRADE_') };
     }
 
     try {
@@ -462,8 +591,22 @@ export class SubscriptionService {
         };
       }
 
-      // Check paid amount against effective organization plan price (converted to KES cents or USD cents)
-      const expectedUsd = this.getPlanPriceForOrg(org, expectedPlan);
+      // Detect prorated mid-cycle upgrade (preserves existing renewal date and charges fair remaining difference)
+      const pending = this.pendingReferences.get(reference);
+      const liveUpgradeQuote = this.getUpgradeQuote(org, expectedPlan);
+      const isProratedUpgrade = !!(
+        pending?.isProratedUpgrade ||
+        txData.metadata?.is_prorated_upgrade === true ||
+        txData.metadata?.is_prorated_upgrade === 'true' ||
+        String(reference).includes('_UPGRADE_') ||
+        liveUpgradeQuote.eligible
+      );
+
+      // Check paid amount against expected amount (prorated difference for mid-cycle upgrade, or full org plan rate)
+      const fullPlanUsd = this.getPlanPriceForOrg(org, expectedPlan);
+      const expectedUsd = isProratedUpgrade
+        ? (pending?.expectedUsd ?? (liveUpgradeQuote.eligible ? liveUpgradeQuote.proratedDueUsd : fullPlanUsd))
+        : fullPlanUsd;
       const expectedKes = Math.round(expectedUsd * this.USD_TO_KES_RATE);
       const expectedKesCents = Math.round(expectedKes * 100);
       const expectedUsdCents = Math.round(expectedUsd * 100);
@@ -478,14 +621,27 @@ export class SubscriptionService {
         };
       }
 
-      // Activate or renew 30-day subscription
       const now = new Date();
-      // If currently active and renewed early, add 30 days to existing period; otherwise start 30 days from now
+      let newPeriodStart = org.current_period_start || now.toISOString();
       let newPeriodEnd = new Date(now.getTime() + 30 * 24 * 3600 * 1000);
-      if (org.subscription_status === 'active' && org.current_period_end) {
-        const existingEnd = new Date(org.current_period_end).getTime();
-        if (existingEnd > now.getTime()) {
-          newPeriodEnd = new Date(existingEnd + 30 * 24 * 3600 * 1000);
+
+      if (isProratedUpgrade && (pending?.preservedRenewalDate || org.current_period_end)) {
+        // Prorated mid-cycle upgrade: KEEP existing billing cycle & renewal date unchanged!
+        const preservedEndStr = pending?.preservedRenewalDate || org.current_period_end!;
+        const preservedEndMs = new Date(preservedEndStr).getTime();
+        if (!Number.isNaN(preservedEndMs) && preservedEndMs > now.getTime()) {
+          newPeriodEnd = new Date(preservedEndMs);
+        } else {
+          newPeriodStart = now.toISOString();
+        }
+      } else {
+        // Full monthly payment or renewal: start 30 days from now (or extend existing active period by 30 days)
+        newPeriodStart = now.toISOString();
+        if (org.subscription_status === 'active' && org.current_period_end) {
+          const existingEnd = new Date(org.current_period_end).getTime();
+          if (existingEnd > now.getTime()) {
+            newPeriodEnd = new Date(existingEnd + 30 * 24 * 3600 * 1000);
+          }
         }
       }
 
@@ -493,25 +649,29 @@ export class SubscriptionService {
       org.max_devices = expectedPlan === 'starter' ? 15 : 30;
       org.max_agents = expectedPlan === 'starter' ? 2 : 3;
       org.subscription_status = 'active';
-      org.current_period_start = now.toISOString();
+      org.current_period_start = newPeriodStart;
       org.current_period_end = newPeriodEnd.toISOString();
       org.terms_accepted = true;
       org.terms_accepted_at = org.terms_accepted_at || now.toISOString();
       org.last_payment_reference = reference;
-      org.last_payment_amount = expectedUsd;
+      // Record full plan rate after prorated upgrade so any future calculation reflects the upgraded plan's value
+      org.last_payment_amount = isProratedUpgrade ? fullPlanUsd : expectedUsd;
       org.updated_at = now.toISOString();
 
       inMemoryDb.auditLogs.unshift({
         id: uuidv4(),
         organization_id: organizationId,
         user_id: userId,
-        action: 'PAYSTACK_PAYMENT_CONFIRMED',
+        action: isProratedUpgrade ? 'PAYSTACK_PRORATED_UPGRADE_CONFIRMED' : 'PAYSTACK_PAYMENT_CONFIRMED',
         resource_type: 'subscription',
         resource_id: organizationId,
         details: {
           reference,
           plan: expectedPlan,
-          amount: org.last_payment_amount,
+          isProratedUpgrade,
+          amountChargedUsd: expectedUsd,
+          fullPlanUsd,
+          prorationQuote: pending?.prorationQuote || (liveUpgradeQuote.eligible ? liveUpgradeQuote : undefined),
           newPeriodEnd: org.current_period_end,
         },
         created_at: now.toISOString(),
@@ -519,9 +679,9 @@ export class SubscriptionService {
 
       this.pendingReferences.delete(reference);
       inMemoryDb.flushSync();
-      console.log(`[SubscriptionService] ✅ Paystack payment confirmed & persisted for org ${org.name} (${expectedPlan}, ref=${reference}). Sub active until ${org.current_period_end}`);
+      console.log(`[SubscriptionService] ✅ Paystack ${isProratedUpgrade ? 'PRORATED UPGRADE' : 'payment'} confirmed for org ${org.name} (${expectedPlan}, charged=$${expectedUsd}, ref=${reference}). Renewal stays ${org.current_period_end}`);
 
-      return { success: true, organization: org };
+      return { success: true, organization: org, isProratedUpgrade };
     } catch (err: any) {
       console.error('[SubscriptionService] Paystack verification error:', err);
       return { success: false, error: err.message || 'Payment verification request failed.' };
@@ -573,6 +733,10 @@ export class SubscriptionService {
     if (params.customPricing !== undefined) org.custom_pricing = params.customPricing;
     if (params.priceAdjustmentUsd !== undefined) org.price_adjustment_usd = params.priceAdjustmentUsd;
     if (params.pricingNote !== undefined) org.pricing_note = params.pricingNote;
+    if (params.subscriptionStatus === 'active') {
+      const effectiveActivePlan = (org.plan === 'enterprise' || org.plan === 'custom' ? org.plan : 'starter') as 'starter' | 'enterprise' | 'custom';
+      org.last_payment_amount = this.getPlanPriceForOrg(org, effectiveActivePlan);
+    }
     org.updated_at = now.toISOString();
 
     inMemoryDb.auditLogs.unshift({
