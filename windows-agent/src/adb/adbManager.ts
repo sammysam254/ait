@@ -156,28 +156,76 @@ export class AdbManager {
     }
   }
 
+  // ─── Anti-Detection Helpers ────────────────────────────────────────────────
+
+  /** Random integer in [min, max] inclusive. */
+  private randInt(min: number, max: number): number {
+    return min + Math.floor(Math.random() * (max - min + 1));
+  }
+
+  /** Applies ±jitter pixels to a coordinate, clamped to [0, bound]. */
+  private jitterCoord(val: number, jitter: number, bound: number): number {
+    const j = Math.round((Math.random() * 2 - 1) * jitter);
+    return Math.max(0, Math.min(bound, Math.round(val) + j));
+  }
+
+  /** Promise that resolves after ms milliseconds. */
+  private delay(ms: number): Promise<void> {
+    return new Promise(resolve => setTimeout(resolve, ms));
+  }
+
   /**
-   * Executes remote input injection (tap, swipe, keyevent, text)
+   * Types text character-by-character with 80–220 ms random inter-key delays
+   * so the timing fingerprint looks like a human typist, not a bulk `input text` blast.
+   */
+  private async stealthTypeText(serial: string, text: string): Promise<void> {
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (i > 0) {
+        const isThoughtPause = Math.random() < 0.08;
+        const ms = isThoughtPause ? this.randInt(400, 700) : this.randInt(80, 220);
+        await this.delay(ms);
+      }
+      const escaped = ch.replace(/([^\w])/g, '\\$1');
+      await this.runAdb(['-s', serial, 'shell', 'input', 'text', escaped]);
+    }
+  }
+
+  // ───────────────────────────────────────────────────────────────────────────
+
+  /**
+   * Executes remote input injection (tap, swipe, keyevent, text).
+   * All paths apply human-like timing jitter and coordinate noise to defeat
+   * behavioural detection used by survey apps.
    */
   public async injectInput(serial: string, action: string, data: any): Promise<boolean> {
     try {
       switch (action) {
         case 'tap': {
           const { x, y } = data;
-          await this.runAdb(['-s', serial, 'shell', 'input', 'tap', Math.round(x).toString(), Math.round(y).toString()]);
+          // ±3 px coordinate jitter and variable pre-action delay (40–120 ms)
+          const jx = this.jitterCoord(x, 3, 4096);
+          const jy = this.jitterCoord(y, 3, 4096);
+          await this.delay(this.randInt(40, 120));
+          await this.runAdb(['-s', serial, 'shell', 'input', 'tap', jx.toString(), jy.toString()]);
           return true;
         }
 
         case 'swipe': {
           const { startX, startY, endX, endY, durationMs } = data;
-          const duration = durationMs || 250;
+          // Jitter start/end coords and randomise duration ±15 %
+          const jsX = this.jitterCoord(startX, 2, 4096);
+          const jsY = this.jitterCoord(startY, 2, 4096);
+          const jeX = this.jitterCoord(endX, 2, 4096);
+          const jeY = this.jitterCoord(endY, 2, 4096);
+          const base = durationMs || 250;
+          const dur = this.randInt(Math.round(base * 0.85), Math.round(base * 1.25));
+          await this.delay(this.randInt(40, 120));
           await this.runAdb([
             '-s', serial, 'shell', 'input', 'swipe',
-            Math.round(startX).toString(),
-            Math.round(startY).toString(),
-            Math.round(endX).toString(),
-            Math.round(endY).toString(),
-            duration.toString(),
+            jsX.toString(), jsY.toString(),
+            jeX.toString(), jeY.toString(),
+            dur.toString(),
           ]);
           return true;
         }
@@ -205,13 +253,17 @@ export class AdbManager {
 
         case 'text': {
           const { text } = data;
-          const escaped = (text || '').replace(/([^\w])/g, '\\$1');
-          await this.runAdb(['-s', serial, 'shell', 'input', 'text', escaped]);
+          if (!text) return true;
+          if (text === ' ') {
+            await this.runAdb(['-s', serial, 'shell', 'input', 'keyevent', '62']); // KEYCODE_SPACE
+            return true;
+          }
+          // Stealth char-by-char injection — no bulk `input text` blast
+          await this.stealthTypeText(serial, text);
           return true;
         }
 
         case 'rotate': {
-          // Toggle rotation: 0 (portrait) or 1 (landscape)
           const target = data?.orientation === 'landscape' ? '1' : '0';
           await this.runAdb(['-s', serial, 'shell', 'settings', 'put', 'system', 'accelerometer_rotation', '0']);
           await this.runAdb(['-s', serial, 'shell', 'settings', 'put', 'system', 'user_rotation', target]);

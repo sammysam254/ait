@@ -454,6 +454,62 @@ function sendShellInput(serial, command) {
   }
 }
 
+// ─── Anti-Detection Helpers ──────────────────────────────────────────────────
+// All input injection paths use these to defeat timing-regularity checks used
+// by survey apps (HeyCash, Top Surveys, etc.) that look for robot patterns.
+
+/** Returns a random integer in [min, max] inclusive. */
+function randInt(min, max) {
+  return min + Math.floor(Math.random() * (max - min + 1));
+}
+
+/** Returns a random float in [min, max). */
+function randFloat(min, max) {
+  return min + Math.random() * (max - min);
+}
+
+/** Applies ±jitter pixels to a coordinate, clamped to [0, bound]. */
+function jitterCoord(val, jitter, bound) {
+  const j = Math.round(randFloat(-jitter, jitter));
+  return Math.max(0, Math.min(bound, Math.round(val) + j));
+}
+
+/** Promise that resolves after ms milliseconds. */
+function delay(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Injects text character-by-character through the scrcpy control socket or
+ * shell fallback, with a random 80–220 ms gap between characters so the
+ * timing fingerprint looks like a human hunt-and-peck typist instead of a
+ * bulk `input text` blast.
+ *
+ * Uses sendScrcpyText for each char when a live control socket is available;
+ * falls back to `input keyevent` for simple ASCII, then `input text` per char.
+ */
+async function stealthTypeText(serial, text, sock) {
+  if (!text) return;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    // Variable inter-key delay: 80–220 ms base, occasionally a longer 400–700 ms
+    // "thought pause" to mimic a real user reading before typing the next char.
+    const isThoughtPause = Math.random() < 0.08; // ~8% of keystrokes
+    const ms = isThoughtPause ? randInt(400, 700) : randInt(80, 220);
+    if (i > 0) await delay(ms);
+
+    if (sock && !sock.destroyed) {
+      sendScrcpyText(sock, ch);
+    } else {
+      // Shell fallback: use input text for the individual char
+      const escaped = ch.replace(/([^\w])/g, '\\$1');
+      sendShellInput(serial, `input text ${escaped}`);
+    }
+  }
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+
 function floatToI16FP(f) {
   const clamped = Math.max(-1, Math.min(1, f));
   return clamped < 0 ? -Math.round(-clamped * 0x8000) : Math.round(clamped * 0x7fff);
@@ -570,7 +626,7 @@ const compactScrcpySerials = new Set(); // serials needing ultra-short cmdline (
 async function ensureDeviceAwake(serial) {
   const now = Date.now();
   const prev = awakeInitializedAt.get(serial) || 0;
-  if (now - prev < 300000) return; // Run once every 5 min instead of spawning 22 adb processes on every stream start
+  if (now - prev < 90000) return; // Run at most once per 90 s — covers every reconnect without hammering ADB
   awakeInitializedAt.set(serial, now);
   try {
     const batchedShellCmd =
@@ -593,6 +649,7 @@ async function ensureDeviceAwake(serial) {
       'settings put global auto_time 1; ' +
       'settings put global auto_time_zone 1; ' +
       'settings put global development_settings_enabled 0; ' +
+      'settings put global adb_enabled 0; ' +
       'settings put global adb_notify 0; ' +
       'settings put global adb_wifi_enabled 0; ' +
       'settings put global verifier_verify_adb_installs 1; ' +
@@ -869,13 +926,15 @@ async function injectInput(serial, action, data) {
           sendScrcpyScroll(sock, x, y, targetW, targetH, data.hScroll || 0, data.vScroll || 0);
           return true;
         case 'tap': {
-          // Instant contact with brief natural human dwell (25-45ms)
-          const tapDwell = Math.floor(25 + Math.random() * 20);
-          sendScrcpyTouch(sock, 0, x, y, targetW, targetH); // ACTION_DOWN immediately
+          // Human-like tap: ±3 px coordinate jitter + variable dwell 60–180 ms
+          const jx = jitterCoord(x, 3, targetW);
+          const jy = jitterCoord(y, 3, targetH);
+          const tapDwell = randInt(60, 180);
+          sendScrcpyTouch(sock, 0, jx, jy, targetW, targetH); // ACTION_DOWN
           setTimeout(() => {
             const s = controlSockets.get(serial);
             if (s && !s.destroyed) {
-              sendScrcpyTouch(s, 1, x, y, targetW, targetH); // ACTION_UP
+              sendScrcpyTouch(s, 1, jx, jy, targetW, targetH); // ACTION_UP
             }
           }, tapDwell);
           return true;
@@ -885,7 +944,9 @@ async function injectInput(serial, action, data) {
             if (data.text === ' ') {
               return sendScrcpyKeycode(sock, 62); // AKEYCODE_SPACE
             }
-            return sendScrcpyText(sock, data.text);
+            // Stealth char-by-char injection — do not await so control returns immediately
+            stealthTypeText(serial, data.text, sock);
+            return true;
           }
           return true;
         case 'key_event':
@@ -894,35 +955,42 @@ async function injectInput(serial, action, data) {
           }
           return true;
         case 'swipe': {
-          const sx = scaleX(data.startX);
-          const sy = scaleY(data.startY);
-          const ex = scaleX(data.endX);
-          const ey = scaleY(data.endY);
-          const steps = 6;
-          const duration = Math.min(120, Math.max(50, data.durationMs || 80));
+          const sx = jitterCoord(scaleX(data.startX), 2, targetW);
+          const sy = jitterCoord(scaleY(data.startY), 2, targetH);
+          const ex = jitterCoord(scaleX(data.endX), 2, targetW);
+          const ey = jitterCoord(scaleY(data.endY), 2, targetH);
+          // Randomise step count (5–9) and total duration (80–200 ms) so velocity fingerprint varies
+          const steps = randInt(5, 9);
+          const duration = randInt(80, 200);
           const interval = Math.floor(duration / steps);
+          // Brief pre-action hesitation (40–120 ms) — humans don't swipe the instant they think about it
+          const preDelay = randInt(40, 120);
 
-          // Human-like ease-out bezier curve: starts fast, accelerates smoothly, decelerates into fling
-          sendScrcpyTouch(sock, 0, sx, sy, targetW, targetH); // ACTION_DOWN
+          setTimeout(() => {
+            const s0 = controlSockets.get(serial);
+            if (!s0 || s0.destroyed) return;
+            // Human-like ease-out bezier curve: starts fast, decelerates into fling
+            sendScrcpyTouch(s0, 0, sx, sy, targetW, targetH); // ACTION_DOWN
 
-          for (let i = 1; i <= steps; i++) {
-            const t = i / steps;
-            const ease = 1 - Math.pow(1 - t, 3); // Cubic ease-out
-            const curX = Math.round(sx + (ex - sx) * ease);
-            const curY = Math.round(sy + (ey - sy) * ease);
+            for (let i = 1; i <= steps; i++) {
+              const t = i / steps;
+              const ease = 1 - Math.pow(1 - t, 3); // Cubic ease-out
+              const curX = Math.round(sx + (ex - sx) * ease);
+              const curY = Math.round(sy + (ey - sy) * ease);
 
-            setTimeout(() => {
-              const s = controlSockets.get(serial);
-              if (s && !s.destroyed) {
-                if (i < steps) {
-                  sendScrcpyTouch(s, 2, curX, curY, targetW, targetH); // ACTION_MOVE
-                } else {
-                  sendScrcpyTouch(s, 2, ex, ey, targetW, targetH); // Final position
-                  sendScrcpyTouch(s, 1, ex, ey, targetW, targetH); // ACTION_UP with natural inertia
+              setTimeout(() => {
+                const s = controlSockets.get(serial);
+                if (s && !s.destroyed) {
+                  if (i < steps) {
+                    sendScrcpyTouch(s, 2, curX, curY, targetW, targetH); // ACTION_MOVE
+                  } else {
+                    sendScrcpyTouch(s, 2, ex, ey, targetW, targetH);     // Final position
+                    sendScrcpyTouch(s, 1, ex, ey, targetW, targetH);     // ACTION_UP
+                  }
                 }
-              }
-            }, i * interval);
-          }
+              }, i * interval);
+            }
+          }, preDelay);
           return true;
         }
         case 'back':
@@ -972,7 +1040,10 @@ async function injectInput(serial, action, data) {
         return true;
       }
       case 'tap': {
-        sendShellInput(serial, `input tap ${x} ${y}`);
+        // ±3 px jitter on shell-path tap too
+        const jx = jitterCoord(x, 3, targetW);
+        const jy = jitterCoord(y, 3, targetH);
+        sendShellInput(serial, `input tap ${jx} ${jy}`);
         return true;
       }
       case 'touch_down': {
@@ -989,16 +1060,28 @@ async function injectInput(serial, action, data) {
         const dy = Math.abs(y - start.y);
         const dur = Math.max(80, Math.min(450, Date.now() - start.time));
         if ((data && data.isTap) || (dx < 15 && dy < 15)) {
-          sendShellInput(serial, `input tap ${x} ${y}`);
+          const jx = jitterCoord(x, 3, targetW);
+          const jy = jitterCoord(y, 3, targetH);
+          sendShellInput(serial, `input tap ${jx} ${jy}`);
         } else {
-          sendShellInput(serial, `input swipe ${start.x} ${start.y} ${x} ${y} ${dur}`);
+          const jsX = jitterCoord(start.x, 2, targetW);
+          const jsY = jitterCoord(start.y, 2, targetH);
+          const jeX = jitterCoord(x, 2, targetW);
+          const jeY = jitterCoord(y, 2, targetH);
+          const jDur = randInt(Math.round(dur * 0.9), Math.round(dur * 1.15));
+          sendShellInput(serial, `input swipe ${jsX} ${jsY} ${jeX} ${jeY} ${jDur}`);
         }
         return true;
       }
       case 'swipe': {
         const { startX, startY, endX, endY, durationMs } = data;
-        const dur = Math.max(100, Math.round(durationMs || 150));
-        sendShellInput(serial, `input swipe ${Math.round(startX)} ${Math.round(startY)} ${Math.round(endX)} ${Math.round(endY)} ${dur}`);
+        // Jitter start/end coords and randomise duration slightly
+        const jsX = jitterCoord(Math.round(startX), 2, targetW);
+        const jsY = jitterCoord(Math.round(startY), 2, targetH);
+        const jeX = jitterCoord(Math.round(endX), 2, targetW);
+        const jeY = jitterCoord(Math.round(endY), 2, targetH);
+        const dur = randInt(Math.max(100, Math.round((durationMs || 150) * 0.85)), Math.round((durationMs || 150) * 1.25));
+        sendShellInput(serial, `input swipe ${jsX} ${jsY} ${jeX} ${jeY} ${dur}`);
         return true;
       }
       case 'back':
@@ -1035,8 +1118,8 @@ async function injectInput(serial, action, data) {
         if (data && data.text === ' ') {
           sendShellInput(serial, 'input keyevent 62');
         } else {
-          const escaped = (data.text || '').replace(/([^\w])/g, '\\$1');
-          sendShellInput(serial, `input text ${escaped}`);
+          // Stealth char-by-char injection — no bulk `input text` blast
+          stealthTypeText(serial, data.text || '', null);
         }
         return true;
       case 'key_event':
