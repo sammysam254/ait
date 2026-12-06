@@ -25,6 +25,36 @@ declare global {
   }
 }
 
+const formatEatDate = (iso?: string | null) => {
+  if (!iso) return 'Pending Plan';
+  try {
+    return new Date(iso).toLocaleDateString('en-US', {
+      timeZone: 'Africa/Nairobi',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+    });
+  } catch {
+    return new Date(iso).toLocaleDateString();
+  }
+};
+
+const formatEatDateTime = (iso?: string | null) => {
+  if (!iso) return 'Pending Plan';
+  try {
+    return `${new Date(iso).toLocaleString('en-US', {
+      timeZone: 'Africa/Nairobi',
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    })} EAT (Nairobi)`;
+  } catch {
+    return new Date(iso).toLocaleString();
+  }
+};
+
 export const SubscriptionPage: React.FC = () => {
   const { user } = useAuth();
   const [subData, setSubData] = useState<any>(null);
@@ -32,10 +62,25 @@ export const SubscriptionPage: React.FC = () => {
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [termsAgreed, setTermsAgreed] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [serverOffsetMs, setServerOffsetMs] = useState<number>(0);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    loadSubscription();
+    loadSubscription(true);
     loadPaystackScript();
+
+    // Live 1-second tick for Days : Hours : Minutes : Seconds countdown & progress bar
+    const clockTimer = setInterval(() => setNowMs(Date.now()), 1000);
+    // Live background sync every 15s & on tab focus so admin pricing/date changes appear automatically without manual refresh
+    const syncTimer = setInterval(() => loadSubscription(false), 15000);
+    const onFocus = () => loadSubscription(false);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      clearInterval(clockTimer);
+      clearInterval(syncTimer);
+      window.removeEventListener('focus', onFocus);
+    };
   }, []);
 
   const loadPaystackScript = () => {
@@ -47,15 +92,21 @@ export const SubscriptionPage: React.FC = () => {
     document.body.appendChild(script);
   };
 
-  const loadSubscription = async () => {
-    setLoading(true);
+  const loadSubscription = async (showSpinner = false) => {
+    if (showSpinner) setLoading(true);
     try {
-      const data = await ApiService.getSubscriptionStatus();
+      const data: any = await ApiService.getSubscriptionStatus();
       setSubData(data);
+      if (data?.serverNow) {
+        const srv = new Date(data.serverNow).getTime();
+        if (!Number.isNaN(srv)) {
+          setServerOffsetMs(srv - Date.now());
+        }
+      }
     } catch (err: any) {
-      console.error('Failed to load subscription:', err);
+      if (showSpinner) console.error('Failed to load subscription:', err);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   };
 
@@ -154,7 +205,15 @@ export const SubscriptionPage: React.FC = () => {
     setActionLoading(`pay-${plan}`);
     setFeedback(null);
     try {
-      // 1. Initialize Paystack reference from backend
+      // 0. Always fetch live server status right before checkout (syncs current EAT time + any recent admin price/day changes even if page was left unrefreshed!)
+      const freshStatus: any = await ApiService.getSubscriptionStatus();
+      setSubData(freshStatus);
+      if (freshStatus?.serverNow) {
+        const srv = new Date(freshStatus.serverNow).getTime();
+        if (!Number.isNaN(srv)) setServerOffsetMs(srv - Date.now());
+      }
+
+      // 1. Initialize Paystack reference from backend (recalculates exact real-time EAT prorated amount server-side)
       const initData = await ApiService.initializePaystack(plan);
 
       // Persist pending reference so even if M-Pesa confirms after modal close or reload, it auto-verifies & unlocks immediately
@@ -227,6 +286,30 @@ export const SubscriptionPage: React.FC = () => {
   const hasCustomStarter = starterPrice !== 80;
   const hasCustomEnterprise = enterprisePrice !== 100;
   const pricingNote = subData?.pricingNote;
+
+  // Live countdown (Days : Hours : Minutes : Seconds) + reducing progress bar synced to server EAT clock
+  const syncedNowMs = nowMs + serverOffsetMs;
+  const dueMs = subData?.dueDate ? new Date(subData.dueDate).getTime() : 0;
+  const remainingMs = dueMs > 0 ? Math.max(0, dueMs - syncedNowMs) : 0;
+  const totalSecondsLeft = Math.floor(remainingMs / 1000);
+  const cdDays = Math.floor(totalSecondsLeft / 86400);
+  const cdHours = Math.floor((totalSecondsLeft % 86400) / 3600);
+  const cdMinutes = Math.floor((totalSecondsLeft % 3600) / 60);
+  const cdSeconds = totalSecondsLeft % 60;
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+
+  const startMs = subData?.periodStart ? new Date(subData.periodStart).getTime() : 0;
+  const totalCycleMs =
+    dueMs > 0 && startMs > 0 && dueMs > startMs
+      ? Math.max(30 * 86400 * 1000, dueMs - startMs)
+      : 30 * 86400 * 1000;
+  const remainingPct = dueMs > 0 ? Math.max(0, Math.min(100, (remainingMs / totalCycleMs) * 100)) : 0;
+  const progressBarColor =
+    remainingPct > 50
+      ? 'from-emerald-500 to-teal-400'
+      : remainingPct > 20
+        ? 'from-amber-500 to-yellow-400'
+        : 'from-rose-600 to-red-400';
 
   return (
     <div className="space-y-8 max-w-6xl pb-16">
@@ -316,20 +399,65 @@ export const SubscriptionPage: React.FC = () => {
             </div>
 
             <div className="p-3 rounded-xl bg-gray-950/60 border border-gray-800">
-              <div className="text-gray-500">
-                Renewal Due {subData?.daysRemaining > 0 ? `(${subData.daysRemaining}d left)` : ''}
-              </div>
+              <div className="text-gray-500">Renewal Due (EAT)</div>
               <div className="font-bold text-emerald-400 flex items-center gap-1.5 mt-0.5">
                 <Clock className="h-3.5 w-3.5" />
-                <span>
-                  {subData?.dueDate
-                    ? new Date(subData.dueDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-                    : 'Pending Plan'}
-                </span>
+                <span>{formatEatDate(subData?.dueDate)}</span>
               </div>
             </div>
           </div>
         </div>
+
+        {/* Live Subscription Countdown & Reducing Progress Bar (East Africa Time - Nairobi) */}
+        {subData?.dueDate && (
+          <div className="p-4 rounded-2xl bg-gray-950/75 border border-gray-800 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs">
+                <Clock className="h-4 w-4 text-emerald-400 shrink-0" />
+                <span className="font-semibold text-gray-300">Time Remaining in Current Plan</span>
+                <span className="text-[10px] px-2 py-0.5 rounded-full bg-gray-800 text-gray-400 border border-gray-700">
+                  East Africa Time (Nairobi)
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 font-mono text-sm font-extrabold">
+                <span className="px-2 py-1 rounded-lg bg-gray-900 border border-gray-700 text-white">
+                  {cdDays}<span className="text-[10px] font-normal text-gray-400 ml-0.5">d</span>
+                </span>
+                <span className="text-gray-600">:</span>
+                <span className="px-2 py-1 rounded-lg bg-gray-900 border border-gray-700 text-white">
+                  {pad2(cdHours)}<span className="text-[10px] font-normal text-gray-400 ml-0.5">h</span>
+                </span>
+                <span className="text-gray-600">:</span>
+                <span className="px-2 py-1 rounded-lg bg-gray-900 border border-gray-700 text-white">
+                  {pad2(cdMinutes)}<span className="text-[10px] font-normal text-gray-400 ml-0.5">m</span>
+                </span>
+                <span className="text-gray-600">:</span>
+                <span className="px-2 py-1 rounded-lg bg-gray-900 border border-emerald-500/40 text-emerald-400">
+                  {pad2(cdSeconds)}<span className="text-[10px] font-normal text-emerald-300/70 ml-0.5">s</span>
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="w-full h-2.5 rounded-full bg-gray-900 border border-gray-800 overflow-hidden">
+                <div
+                  className={`h-full rounded-full bg-gradient-to-r ${progressBarColor} transition-all duration-1000`}
+                  style={{ width: `${remainingPct.toFixed(2)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-gray-400">
+                <span>
+                  {remainingMs > 0
+                    ? `${remainingPct.toFixed(1)}% of billing cycle remaining`
+                    : 'Billing cycle ended — renewal required'}
+                </span>
+                <span>
+                  Renews: <strong className="text-gray-200">{formatEatDateTime(subData.dueDate)}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
 
         {!isActive && !isSuperAdmin && (
           <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-3">
@@ -546,7 +674,7 @@ export const SubscriptionPage: React.FC = () => {
                         <div className="text-[10px] text-gray-400 pt-0.5">
                           Renewal date stays{' '}
                           <span className="text-white font-semibold">
-                            {new Date(upgradeQuote.preservedRenewalDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
+                            {formatEatDateTime(upgradeQuote.preservedRenewalDate)}
                           </span>{' '}
                           (${enterprisePrice}/mo thereafter).
                         </div>

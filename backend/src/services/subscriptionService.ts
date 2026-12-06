@@ -355,6 +355,11 @@ export class SubscriptionService {
     const enterprisePriceUsd = this.getPlanPriceForOrg(org, 'enterprise');
     const enterpriseUpgradeQuote = this.getUpgradeQuote(org, 'enterprise');
 
+    const periodStart =
+      org?.subscription_status === 'trial_active'
+        ? (org.trial_started_at || org.current_period_start || null)
+        : (org?.current_period_start || org?.trial_started_at || null);
+
     return {
       organizationId,
       organizationName: org?.name || 'My Organization',
@@ -363,7 +368,10 @@ export class SubscriptionService {
       status: subCheck.status,
       active: subCheck.active,
       reason: subCheck.reason,
+      periodStart,
       dueDate: subCheck.dueDate || null,
+      serverNow: new Date(now).toISOString(),
+      billingTimezone: 'Africa/Nairobi',
       daysRemaining,
       termsAccepted: !!org?.terms_accepted,
       termsAcceptedAt: org?.terms_accepted_at || null,

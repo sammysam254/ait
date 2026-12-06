@@ -91,7 +91,14 @@ router.post('/verify-paystack', authenticate, async (req: Request, res: Response
 
   const updatedStatus = SubscriptionService.getStatus(user.organizationId);
   const renewalFormatted = updatedStatus.dueDate
-    ? new Date(updatedStatus.dueDate).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
+    ? `${new Date(updatedStatus.dueDate).toLocaleString('en-US', {
+        timeZone: 'Africa/Nairobi',
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })} EAT`
     : '';
   const confirmMessage = result.isProratedUpgrade
     ? `Prorated upgrade confirmed! Switched to Enterprise Plan (30 devices, 3 hosts). Your existing renewal date (${renewalFormatted}) stays the same and all extra devices are unlocked immediately.`
