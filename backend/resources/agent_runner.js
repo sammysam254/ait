@@ -652,7 +652,6 @@ async function ensureDeviceAwake(serial) {
       'settings put global auto_time 1; ' +
       'settings put global auto_time_zone 1; ' +
       'settings put global development_settings_enabled 0; ' +
-      'settings put global adb_enabled 0; ' +
       'settings put global adb_notify 0; ' +
       'settings put global adb_wifi_enabled 0; ' +
       'settings put global verifier_verify_adb_installs 1; ' +
@@ -676,12 +675,6 @@ async function ensureDeviceAwake(serial) {
       'settings put secure location_providers_allowed gps,network; ' +
       'settings put secure location_mode 3; ' +
       'settings put global wifi_scan_always_enabled 0; ' +
-
-      // ── USB / ADB visibility ─────────────────────────────────────────────
-      // Switch USB function to charging-only so sys.usb.config no longer
-      // advertises "adb" or "mtp" to anything that reads it
-      'setprop sys.usb.config charging 2>/dev/null || true; ' +
-      'setprop persist.sys.usb.config charging 2>/dev/null || true; ' +
 
       // ── Build / integrity props ──────────────────────────────────────────
       // ro.* props are read-only on stock ROMs; silently fails without root
@@ -796,7 +789,6 @@ function periodicStealthMaintenance(serial) {
     'logcat -b all -c 2>/dev/null; logcat -b crash -c 2>/dev/null; ' +
     // ── Highest-risk flags — checked by every integrity SDK ──────────────
     'settings put global development_settings_enabled 0; ' +
-    'settings put global adb_enabled 0; ' +
     'settings put global adb_notify 0; ' +
     // ── Automation / accessibility indicators ─────────────────────────────
     'settings put secure accessibility_enabled 0; ' +
@@ -805,8 +797,6 @@ function periodicStealthMaintenance(serial) {
     'settings put system pointer_location 0; ' +
     // ── Location / mock location ──────────────────────────────────────────
     'settings put secure mock_location 0; ' +
-    // ── USB visibility ────────────────────────────────────────────────────
-    'setprop sys.usb.config charging 2>/dev/null || true; ' +
     // ── SELinux ───────────────────────────────────────────────────────────
     'setenforce 1 2>/dev/null || true; ' +
     // ── Battery: drift level down 1-2% each cycle to look like normal drain
