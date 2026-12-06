@@ -721,33 +721,58 @@ export class SubscriptionService {
     if (!org) return { success: false, error: 'Organization not found.' };
 
     const now = new Date();
-    const durationDays = params.durationDays || 30;
-    const periodEnd = new Date(now.getTime() + durationDays * 24 * 3600 * 1000);
+    const prevStatus = org.subscription_status;
+    const explicitDurationDays =
+      typeof params.durationDays === 'number' && Number.isFinite(params.durationDays) && params.durationDays > 0
+        ? Math.trunc(params.durationDays)
+        : undefined;
 
     if (params.plan) org.plan = params.plan;
     if (params.subscriptionStatus) org.subscription_status = params.subscriptionStatus;
     if (params.maxDevices !== undefined) org.max_devices = params.maxDevices;
     if (params.maxAgents !== undefined) org.max_agents = params.maxAgents;
-    if (params.subscriptionStatus === 'active') {
-      org.current_period_start = now.toISOString();
-      org.current_period_end = periodEnd.toISOString();
-    } else if (params.subscriptionStatus === 'trial_active') {
-      const existingEnd = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
-      const baseMs = existingEnd > now.getTime() ? existingEnd : now.getTime();
-      const trialDays = params.durationDays !== undefined ? params.durationDays : 5;
-      org.trial_started_at = org.trial_started_at || now.toISOString();
-      org.trial_ends_at = new Date(baseMs + trialDays * 24 * 3600 * 1000).toISOString();
-    }
-    org.terms_accepted = true;
-    org.terms_accepted_at = org.terms_accepted_at || now.toISOString();
     if (params.priceUsd !== undefined) org.custom_price_usd = params.priceUsd;
     if (params.customPricing !== undefined) org.custom_pricing = params.customPricing;
     if (params.priceAdjustmentUsd !== undefined) org.price_adjustment_usd = params.priceAdjustmentUsd;
     if (params.pricingNote !== undefined) org.pricing_note = params.pricingNote;
+
+    // STRICTLY preserve existing billing/trial dates when admin only edits pricing, quotas, or notes!
+    // Only update period/trial dates if admin explicitly supplied durationDays OR transitioned from an inactive/expired state with no future end date.
     if (params.subscriptionStatus === 'active') {
-      const effectiveActivePlan = (org.plan === 'enterprise' || org.plan === 'custom' ? org.plan : 'starter') as 'starter' | 'enterprise' | 'custom';
-      org.last_payment_amount = this.getPlanPriceForOrg(org, effectiveActivePlan);
+      const existingEndMs = org.current_period_end ? new Date(org.current_period_end).getTime() : 0;
+      const hasFutureActiveEnd = !Number.isNaN(existingEndMs) && existingEndMs > now.getTime();
+      if (explicitDurationDays !== undefined) {
+        org.current_period_start = now.toISOString();
+        org.current_period_end = new Date(now.getTime() + explicitDurationDays * 24 * 3600 * 1000).toISOString();
+      } else if (prevStatus !== 'active' && !hasFutureActiveEnd) {
+        // Switching from trial/expired to active without an existing future active period: preserve trial end if future, else 30 days
+        const trialEndMs = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
+        if (!Number.isNaN(trialEndMs) && trialEndMs > now.getTime()) {
+          org.current_period_start = org.trial_started_at || now.toISOString();
+          org.current_period_end = org.trial_ends_at;
+        } else {
+          org.current_period_start = now.toISOString();
+          org.current_period_end = new Date(now.getTime() + 30 * 24 * 3600 * 1000).toISOString();
+        }
+      }
+      if (prevStatus !== 'active' || explicitDurationDays !== undefined) {
+        const effectiveActivePlan = (org.plan === 'enterprise' || org.plan === 'custom' ? org.plan : 'starter') as 'starter' | 'enterprise' | 'custom';
+        org.last_payment_amount = this.getPlanPriceForOrg(org, effectiveActivePlan);
+      }
+    } else if (params.subscriptionStatus === 'trial_active') {
+      const existingTrialEndMs = org.trial_ends_at ? new Date(org.trial_ends_at).getTime() : 0;
+      const hasFutureTrialEnd = !Number.isNaN(existingTrialEndMs) && existingTrialEndMs > now.getTime();
+      if (explicitDurationDays !== undefined) {
+        org.trial_started_at = org.trial_started_at || now.toISOString();
+        org.trial_ends_at = new Date(now.getTime() + explicitDurationDays * 24 * 3600 * 1000).toISOString();
+      } else if (prevStatus !== 'trial_active' && !hasFutureTrialEnd) {
+        org.trial_started_at = org.trial_started_at || now.toISOString();
+        org.trial_ends_at = new Date(now.getTime() + 5 * 24 * 3600 * 1000).toISOString();
+      }
+      // If already trial_active and no explicit durationDays provided -> keep existing trial_ends_at untouched!
     }
+    org.terms_accepted = true;
+    org.terms_accepted_at = org.terms_accepted_at || now.toISOString();
     org.updated_at = now.toISOString();
 
     inMemoryDb.auditLogs.unshift({

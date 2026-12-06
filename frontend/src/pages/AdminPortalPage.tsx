@@ -37,7 +37,7 @@ export const AdminPortalPage: React.FC = () => {
   const [pricingNote, setPricingNote] = useState<string>('');
   const [maxDevices, setMaxDevices] = useState<number>(15);
   const [maxAgents, setMaxAgents] = useState<number>(2);
-  const [durationDays, setDurationDays] = useState<number>(30);
+  const [durationDays, setDurationDays] = useState<string>('');
   const [customTrialDays, setCustomTrialDays] = useState<number>(5);
   const [extendingTrial, setExtendingTrial] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -90,7 +90,7 @@ export const AdminPortalPage: React.FC = () => {
     setPricingNote(c.pricingNote || '');
     setMaxDevices(c.maxDevices || (c.plan === 'starter' ? 15 : c.plan === 'enterprise' ? 30 : 100));
     setMaxAgents(c.maxAgents || (c.plan === 'starter' ? 2 : c.plan === 'enterprise' ? 3 : 10));
-    setDurationDays(30);
+    setDurationDays('');
     setFeedback(null);
   };
 
@@ -102,20 +102,24 @@ export const AdminPortalPage: React.FC = () => {
     setFeedback(null);
 
     try {
-      const res = await ApiService.adminSetSubscription({
+      const parsedDuration = durationDays.trim() !== '' ? Number(durationDays) : undefined;
+      const payload: any = {
         organizationId: selectedOrg.id,
         plan: editPlan,
         subscriptionStatus: editStatus,
         maxDevices: Number(maxDevices),
         maxAgents: Number(maxAgents),
-        durationDays: Number(durationDays),
         customPricing: {
           starter: Number(starterPrice),
           enterprise: Number(enterprisePrice),
         },
         priceAdjustmentUsd: Number(priceAdjustment),
         pricingNote: pricingNote.trim(),
-      });
+      };
+      if (parsedDuration !== undefined && Number.isFinite(parsedDuration) && parsedDuration > 0) {
+        payload.durationDays = parsedDuration;
+      }
+      const res = await ApiService.adminSetSubscription(payload);
 
       if (res.success) {
         setFeedback({
@@ -577,9 +581,10 @@ export const AdminPortalPage: React.FC = () => {
                     type="number"
                     min="1"
                     max="365"
+                    placeholder="Keep current date"
                     value={durationDays}
-                    onChange={(e) => setDurationDays(Number(e.target.value))}
-                    className="w-full px-3 py-1.5 rounded-lg bg-gray-950 border border-gray-800 text-white text-xs font-semibold focus:outline-none focus:border-indigo-500"
+                    onChange={(e) => setDurationDays(e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-lg bg-gray-950 border border-gray-800 text-white text-xs font-semibold focus:outline-none focus:border-indigo-500 placeholder:text-gray-600"
                   />
                 </div>
               </div>
