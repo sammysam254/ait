@@ -260,6 +260,19 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const useOnScreenKbRef = useRef<boolean>(useOnScreenKb);
   useOnScreenKbRef.current = useOnScreenKb;
   const oskQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [oskCalStep, setOskCalStep] = useState<'idle' | 'q' | 'enter'>('idle');
+  const oskCalQRef = useRef<{ nx: number; ny: number } | null>(null);
+  const oskCalKey = `vtx_osk_cal_${id || shareDeviceId || 'default'}`;
+  const [oskCal, setOskCal] = useState<{ row1Y: number; rowStepY: number } | null>(() => {
+    try {
+      const raw = localStorage.getItem(`vtx_osk_cal_${id || shareDeviceId || 'default'}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const oskCalRef = useRef(oskCal);
+  oskCalRef.current = oskCal;
   const [showSideControls, setShowSideControls] = useState(true);
   const [isRefreshingStream, setIsRefreshingStream] = useState(false);
   const refreshSpinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2109,6 +2122,28 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const coords = getDeviceCoords(e.clientX, e.clientY);
     if (!coords) return;
 
+    // 2-Tap Exact On-Screen Keyboard Calibration (captures exact Q & Enter rows for this phone)
+    if (oskCalStep !== 'idle') {
+      const nx = coords.x / coords.width;
+      const ny = coords.y / coords.height;
+      if (oskCalStep === 'q') {
+        oskCalQRef.current = { nx, ny };
+        setOskCalStep('enter');
+      } else if (oskCalStep === 'enter') {
+        const qPt = oskCalQRef.current || { nx: 0.05, ny: 0.735 };
+        const row1Y = qPt.ny;
+        const rowStepY = Math.max(0.035, Math.min(0.10, (ny - row1Y) / 3));
+        const nextCal = { row1Y, rowStepY };
+        setOskCal(nextCal);
+        oskCalRef.current = nextCal;
+        try { localStorage.setItem(oskCalKey, JSON.stringify(nextCal)); } catch { }
+        setOskCalStep('idle');
+        setUseOnScreenKb(true);
+        try { localStorage.setItem('vtx_osk_mode', '1'); } catch { }
+      }
+      return;
+    }
+
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     } catch (err) { }
@@ -2245,19 +2280,28 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     const row2 = 'asdfghjkl';
     const row3 = 'zxcvbnm';
 
+    // Default calibrated for modern 20:9 Android Gboard (e.g. BLU B160V 720x1600):
+    // Row 1 (q..p) = 0.735, Row 2 (a..l) = 0.800, Row 3 (z..m) = 0.865, Row 4 (Space/Enter) = 0.925
+    const cal = oskCalRef.current;
+    const r1Y = cal ? cal.row1Y : 0.735;
+    const rStep = cal ? cal.rowStepY : 0.064;
+    const r2Y = r1Y + rStep;
+    const r3Y = r1Y + rStep * 2;
+    const r4Y = Math.min(0.96, r1Y + rStep * 3);
+
     const lookupPos = (k: string): { nx: number; ny: number } | null => {
-      if (k === 'Backspace') return { nx: 0.925, ny: 0.825 };
-      if (k === 'Enter') return { nx: 0.91, ny: 0.90 };
-      if (k === ' ') return { nx: 0.50, ny: 0.90 };
-      if (k === ',') return { nx: 0.22, ny: 0.90 };
-      if (k === '.') return { nx: 0.78, ny: 0.90 };
-      if (k === 'Shift') return { nx: 0.075, ny: 0.825 };
+      if (k === 'Backspace') return { nx: 0.925, ny: r3Y };
+      if (k === 'Enter') return { nx: 0.91, ny: r4Y };
+      if (k === ' ') return { nx: 0.50, ny: r4Y };
+      if (k === ',') return { nx: 0.22, ny: r4Y };
+      if (k === '.') return { nx: 0.78, ny: r4Y };
+      if (k === 'Shift') return { nx: 0.075, ny: r3Y };
       const i1 = row1.indexOf(k);
-      if (i1 !== -1) return { nx: 0.05 + i1 * 0.10, ny: 0.675 };
+      if (i1 !== -1) return { nx: 0.05 + i1 * 0.10, ny: r1Y };
       const i2 = row2.indexOf(k);
-      if (i2 !== -1) return { nx: 0.10 + i2 * 0.10, ny: 0.750 };
+      if (i2 !== -1) return { nx: 0.10 + i2 * 0.10, ny: r2Y };
       const i3 = row3.indexOf(k);
-      if (i3 !== -1) return { nx: 0.20 + i3 * 0.10, ny: 0.825 };
+      if (i3 !== -1) return { nx: 0.20 + i3 * 0.10, ny: r3Y };
       return null;
     };
 
@@ -2517,6 +2561,17 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             className="hidden"
           />
 
+          {/* 2-Tap Keyboard Calibration Prompt */}
+          {oskCalStep !== 'idle' && (
+            <div className="absolute top-3 left-2 right-2 z-30 pointer-events-none flex justify-center">
+              <div className="px-3 py-1.5 rounded-xl bg-amber-500/95 text-gray-950 text-xs font-extrabold shadow-xl text-center">
+                {oskCalStep === 'q'
+                  ? 'Align KB (1/2): Click the Q key on the phone keyboard'
+                  : 'Align KB (2/2): Click the Enter key on the phone keyboard'}
+              </div>
+            </div>
+          )}
+
           {/* Interactive touch/click gesture overlay with zero-delay Pointer Events */}
           <div
             ref={overlayRef}
@@ -2705,6 +2760,21 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               className={`absolute top-1 right-1 h-2 w-2 rounded-full ${useOnScreenKb ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-gray-600'}`}
             />
           </button>
+
+          {/* 2-Tap Exact Keyboard Alignment Calibration (saved per phone) */}
+          {useOnScreenKb && (
+            <button
+              onClick={() => setOskCalStep((prev) => (prev === 'idle' ? 'q' : 'idle'))}
+              disabled={!canControl}
+              className={`p-1.5 md:p-2 rounded-xl text-[10px] font-bold transition active:scale-90 ${oskCalStep !== 'idle'
+                ? 'bg-amber-500/25 text-amber-300 border border-amber-500/50 animate-pulse'
+                : 'hover:bg-gray-800 text-gray-400 hover:text-amber-300'
+                }`}
+              title="Align Keyboard (2 taps: Q then Enter) so every letter hits exact key on this phone"
+            >
+              <Sliders className="h-3.5 w-3.5 md:h-4 md:w-4" />
+            </button>
+          )}
 
           {/* Rotate Orientation: instant 2-way toggle (Portrait <-> Landscape) */}
           <button
