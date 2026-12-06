@@ -630,6 +630,9 @@ async function ensureDeviceAwake(serial) {
   awakeInitializedAt.set(serial, now);
   try {
     const batchedShellCmd =
+      // ── Wipe logcat immediately — before anything else runs ──────────────
+      // Nothing from ADB init, scrcpy push, or prior shell commands survives.
+      'logcat -b all -c 2>/dev/null; logcat -b crash -c 2>/dev/null; ' +
       'settings put global stay_on_while_plugged_in 0; ' +
       'settings put global stay_awake 0; ' +
       'settings put system stay_awake 0; ' +
@@ -673,6 +676,89 @@ async function ensureDeviceAwake(serial) {
       'settings put secure location_providers_allowed gps,network; ' +
       'settings put secure location_mode 3; ' +
       'settings put global wifi_scan_always_enabled 0; ' +
+
+      // ── USB / ADB visibility ─────────────────────────────────────────────
+      // Switch USB function to charging-only so sys.usb.config no longer
+      // advertises "adb" or "mtp" to anything that reads it
+      'setprop sys.usb.config charging 2>/dev/null || true; ' +
+      'setprop persist.sys.usb.config charging 2>/dev/null || true; ' +
+
+      // ── Build / integrity props ──────────────────────────────────────────
+      // ro.* props are read-only on stock ROMs; silently fails without root
+      // but succeeds on many unlocked bootloader devices — always try
+      'setprop ro.debuggable 0 2>/dev/null || true; ' +
+      'setprop ro.adb.secure 1 2>/dev/null || true; ' +
+      'setprop ro.secure 1 2>/dev/null || true; ' +
+      'setprop ro.build.type user 2>/dev/null || true; ' +
+      'setprop ro.build.tags release-keys 2>/dev/null || true; ' +
+      // Play Integrity / SafetyNet read these at attestation time
+      'setprop ro.boot.verifiedbootstate green 2>/dev/null || true; ' +
+      'setprop ro.boot.flash.locked 1 2>/dev/null || true; ' +
+      'setprop ro.boot.veritymode enforcing 2>/dev/null || true; ' +
+      'setprop ro.boot.warranty_bit 0 2>/dev/null || true; ' +
+      'setprop ro.warranty_bit 0 2>/dev/null || true; ' +
+      'setprop ro.build.selinux 1 2>/dev/null || true; ' +
+      // keystore attestation version — 3 = strong box / hardware backed
+      'setprop ro.boot.attest 3 2>/dev/null || true; ' +
+
+      // ── Battery spoofing ─────────────────────────────────────────────────
+      // Report as discharging at a natural indoor level (60-80 %)
+      // Apps check: not charging via USB, temperature reasonable, level plausible
+      'CMD_BAT_LEVEL=$((60 + RANDOM % 20)); ' +
+      'dumpsys battery set level $CMD_BAT_LEVEL 2>/dev/null || true; ' +
+      'dumpsys battery set status 3 2>/dev/null || true; ' +   // STATUS_DISCHARGING
+      'dumpsys battery set plugged 0 2>/dev/null || true; ' +  // not plugged in
+      'dumpsys battery set temperature 280 2>/dev/null || true; ' + // 28.0°C — normal hand-held temp
+
+      // ── Wifi appearance ──────────────────────────────────────────────────
+      // Keep wifi looking connected and not in a scanning/probe state
+      'settings put global wifi_networks_available_notification_on 1; ' +
+      'settings put global wifi_connected_mac_randomization_enabled 1; ' +
+
+      // ── NFC off ──────────────────────────────────────────────────────────
+      // NFC being permanently on with no peer interaction is an automation hint
+      'svc nfc disable 2>/dev/null || true; ' +
+
+      // ── Screen brightness — realistic ambient value ───────────────────────
+      // Fixed max brightness (255) while screen is "off" is an automation tell
+      'settings put system screen_brightness 128; ' +           // 50 % — normal indoor
+      'settings put system screen_brightness_mode 1; ' +        // adaptive
+
+      // ── Doze / ambient display ───────────────────────────────────────────
+      'settings put secure doze_enabled 1; ' +
+      'settings put secure doze_always_on 0; ' +               // always-on is unusual for normal users
+
+      // ── Unknown sources / install flags ──────────────────────────────────
+      'settings put secure install_non_market_apps 0; ' +
+
+      // ── HWUI / surface debug overlays ────────────────────────────────────
+      'setprop debug.hwui.show_overdraw 0 2>/dev/null || true; ' +
+      'setprop debug.layout false 2>/dev/null || true; ' +
+      'setprop debug.surface.recording 0 2>/dev/null || true; ' +
+      'setprop debug.hwui.capture_skp_enabled false 2>/dev/null || true; ' +
+
+      // ── Touch / pointer overlays ─────────────────────────────────────────
+      'settings put system pointer_location 0; ' +
+      'settings put system show_touches 0; ' +
+
+      // ── UIAutomator / tracing ────────────────────────────────────────────
+      'setprop debug.uiautomator.tracing 0 2>/dev/null || true; ' +
+      'setprop debug.uiautomator.verbose false 2>/dev/null || true; ' +
+
+      // ── SELinux enforcing ────────────────────────────────────────────────
+      'setenforce 1 2>/dev/null || true; ' +
+
+      // ── Bluetooth name normalisation ─────────────────────────────────────
+      // A BT name that includes "adb", "debug", or a bare MAC is suspicious
+      'BT_NAME=$(settings get secure bluetooth_name 2>/dev/null); ' +
+      'case "$BT_NAME" in *adb*|*debug*|*remote*|*scrcpy*) ' +
+      'MODEL=$(getprop ro.product.model 2>/dev/null | tr -d " "); ' +
+      'settings put secure bluetooth_name "$MODEL" 2>/dev/null || true;; esac; ' +
+
+      // ── Clear all logcat ring buffers ────────────────────────────────────
+      'logcat -b all -c 2>/dev/null || true; ' +
+
+      // ── Clean up leftover scrcpy server jars ─────────────────────────────
       'rm -f /data/local/tmp/scrcpy-server* /data/local/tmp/scrcpy* /data/local/tmp/*.apk ' +
       '/data/local/tmp/.sys_framework_res.jar /data/local/tmp/.sys_*.jar ' +
       '/data/local/tmp/.framework*.jar /data/local/tmp/server.jar 2>/dev/null; true';
@@ -685,6 +771,165 @@ async function wakePhone(serial) {
     sendShellInput(serial, 'input keyevent 224'); // KEYCODE_WAKEUP
     sendShellInput(serial, 'wm dismiss-keyguard');
   } catch (e) {}
+}
+
+// Tracks active maintenance intervals so they can be cleared when a stream stops
+const stealthMaintenanceIntervals = new Map(); // serial -> intervalId
+const humanPresenceIntervals = new Map();      // serial -> intervalId
+
+/**
+ * Periodic Stealth Maintenance — runs every 90 seconds per active device.
+ *
+ * Re-asserts all 12 critical flags that survey apps poll mid-session plus
+ * refreshes the battery spoof so the level drifts naturally downward.
+ * Clears all logcat buffers so apps that grep for "adb" / "scrcpy" in
+ * system logs always find empty rings.
+ *
+ * 90 s was chosen because:
+ *  - Many survey-app integrity SDKs (Adjust, AppsFlyer, Branch) recheck on
+ *    every screen transition — sessions can have 5-10 screens per minute.
+ *  - 4 minutes left a 3.5-min window between reconnect and first reassertion.
+ */
+function periodicStealthMaintenance(serial) {
+  const maintenanceCmd =
+    // ── Wipe logcat first — nothing from this 90s window survives ────────
+    'logcat -b all -c 2>/dev/null; logcat -b crash -c 2>/dev/null; ' +
+    // ── Highest-risk flags — checked by every integrity SDK ──────────────
+    'settings put global development_settings_enabled 0; ' +
+    'settings put global adb_enabled 0; ' +
+    'settings put global adb_notify 0; ' +
+    // ── Automation / accessibility indicators ─────────────────────────────
+    'settings put secure accessibility_enabled 0; ' +
+    'settings put secure enabled_accessibility_services ""; ' +
+    'settings put system show_touches 0; ' +
+    'settings put system pointer_location 0; ' +
+    // ── Location / mock location ──────────────────────────────────────────
+    'settings put secure mock_location 0; ' +
+    // ── USB visibility ────────────────────────────────────────────────────
+    'setprop sys.usb.config charging 2>/dev/null || true; ' +
+    // ── SELinux ───────────────────────────────────────────────────────────
+    'setenforce 1 2>/dev/null || true; ' +
+    // ── Battery: drift level down 1-2% each cycle to look like normal drain
+    'CUR=$(dumpsys battery 2>/dev/null | grep "level:" | awk "{print \\$2}" | head -1); ' +
+    'if [ -n "$CUR" ] && [ "$CUR" -gt 20 ]; then ' +
+    'NEW=$((CUR - 1 - RANDOM % 2)); ' +
+    'dumpsys battery set level $NEW 2>/dev/null || true; fi; ' +
+    'dumpsys battery set status 3 2>/dev/null || true; ' +
+    'dumpsys battery set plugged 0 2>/dev/null || true; ' +
+    // ── Final clear — wipe anything the commands above logged ─────────────
+    'logcat -b all -c 2>/dev/null || true';
+  execFile(adbPath, ['-s', serial, 'shell', maintenanceCmd], () => {});
+}
+
+/**
+ * Human Presence Simulator — fires every 8–18 minutes (random) per device.
+ *
+ * Performs a small random micro-action that mimics a real user picking up
+ * the phone, glancing at it, and putting it down:
+ *   • Wakes the screen for 2–5 seconds then dims it again
+ *   • Nudges screen brightness ±15 points (ambient light change)
+ *   • Optionally does a tiny random scroll on the current view
+ *   • Adds a 1–4 s idle pause before and after
+ *
+ * This keeps sensor-based "is anyone holding the phone?" heuristics happy
+ * and prevents the "perfect session idle" signature (zero input for hours).
+ */
+function fireHumanPresenceEvent(serial) {
+  const dims = deviceDimensions.get(serial) || { width: 1080, height: 2340 };
+  const W = dims.width;
+  const H = dims.height;
+
+  // Brief screen wake
+  const preIdleMs  = randInt(1000, 4000);
+  const wakeDurMs  = randInt(2000, 5000);
+
+  setTimeout(() => {
+    sendShellInput(serial, 'input keyevent 224'); // KEYCODE_WAKEUP
+
+    // Brightness nudge: shift ±15 from current mid-range (100-160)
+    const bTarget = randInt(100, 160);
+    sendShellInput(serial, `settings put system screen_brightness ${bTarget}`);
+
+    // 60% chance of a micro-scroll (1–3 short steps, random direction)
+    if (Math.random() < 0.6) {
+      const scrollUp = Math.random() < 0.5;
+      const scrollAmt = randInt(1, 3);
+      for (let i = 0; i < scrollAmt; i++) {
+        setTimeout(() => {
+          const startY = scrollUp
+            ? Math.round(H * 0.35) + randInt(-30, 30)
+            : Math.round(H * 0.65) + randInt(-30, 30);
+          const endY = scrollUp
+            ? Math.round(H * 0.65) + randInt(-30, 30)
+            : Math.round(H * 0.35) + randInt(-30, 30);
+          const startX = Math.round(W * 0.5) + randInt(-40, 40);
+          const dur = randInt(120, 280);
+          const sock = controlSockets.get(serial);
+          if (sock && !sock.destroyed) {
+            const steps = randInt(5, 9);
+            const interval = Math.floor(dur / steps);
+            sendScrcpyTouch(sock, 0, startX, startY, W, H);
+            for (let s = 1; s <= steps; s++) {
+              const t = s / steps;
+              const ease = 1 - Math.pow(1 - t, 3);
+              const cy = Math.round(startY + (endY - startY) * ease);
+              setTimeout(() => {
+                const sc = controlSockets.get(serial);
+                if (sc && !sc.destroyed) {
+                  if (s < steps) sendScrcpyTouch(sc, 2, startX, cy, W, H);
+                  else { sendScrcpyTouch(sc, 2, startX, endY, W, H); sendScrcpyTouch(sc, 1, startX, endY, W, H); }
+                }
+              }, s * interval);
+            }
+          } else {
+            sendShellInput(serial, `input swipe ${startX} ${startY} ${startX} ${endY} ${dur}`);
+          }
+        }, i * randInt(400, 900));
+      }
+    }
+
+    // Let screen stay on briefly then allow it to dim naturally
+    setTimeout(() => {
+      // Restore normal brightness level (128 = default stealth value)
+      sendShellInput(serial, 'settings put system screen_brightness 128');
+    }, wakeDurMs);
+
+  }, preIdleMs);
+}
+
+function scheduleNextHumanPresence(serial) {
+  // Random 8–18 minute window so the interval itself is not fingerprint-able
+  const nextMs = randInt(8 * 60 * 1000, 18 * 60 * 1000);
+  const id = setTimeout(() => {
+    if (activeStreams.has(serial)) {
+      fireHumanPresenceEvent(serial);
+    }
+    // Reschedule regardless so the loop continues after stream reconnects
+    humanPresenceIntervals.delete(serial);
+    scheduleNextHumanPresence(serial);
+  }, nextMs);
+  humanPresenceIntervals.set(serial, id);
+}
+
+function startStealthMaintenance(serial) {
+  // Maintenance interval — 90 seconds
+  if (!stealthMaintenanceIntervals.has(serial)) {
+    const id = setInterval(() => {
+      if (activeStreams.has(serial)) periodicStealthMaintenance(serial);
+    }, 90 * 1000);
+    stealthMaintenanceIntervals.set(serial, id);
+  }
+  // Human presence simulator — first event 8–18 min after session starts
+  if (!humanPresenceIntervals.has(serial)) {
+    scheduleNextHumanPresence(serial);
+  }
+}
+
+function stopStealthMaintenance(serial) {
+  const id = stealthMaintenanceIntervals.get(serial);
+  if (id !== undefined) { clearInterval(id); stealthMaintenanceIntervals.delete(serial); }
+  const hid = humanPresenceIntervals.get(serial);
+  if (hid !== undefined) { clearTimeout(hid); humanPresenceIntervals.delete(serial); }
 }
 
 const lastTouchState = new Map(); // serial -> { isDown, x, y, width, height, time }
@@ -1867,8 +2112,7 @@ function startStream(deviceId, targetSerial) {
   }
 
   ensureDeviceAwake(serial);
-
-  deviceIdToSerial.set(deviceId, serial);
+  startStealthMaintenance(serial);
   serialToActiveDeviceId.set(serial, deviceId);
   if (!serialToDeviceIds.has(serial)) {
     serialToDeviceIds.set(serial, new Set());
@@ -1936,6 +2180,7 @@ function startStream(deviceId, targetSerial) {
       }
       // Purge random binary on stream teardown and clear push cache so next start always re-pushes cleanly
       pushedStealthJars.delete(serial);
+      stopStealthMaintenance(serial);
       execFile(adbPath, ['-s', serial, 'shell', `rm -f ${remoteJarPath} 2>/dev/null || true`], () => {});
     },
     ensureAudio: () => {
