@@ -250,19 +250,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const activeStreamUrlRef = useRef<string>('');
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
   const activeStreamDimsRef = useRef<{ width: number; height: number } | null>(null);
-  const [showKeyboardInput, setShowKeyboardInput] = useState(false);
   const [useOnScreenKb, setUseOnScreenKb] = useState<boolean>(() => {
     try {
-      const saved = localStorage.getItem('vtx_osk_mode');
-      return saved === null ? true : saved === '1';
+      return localStorage.getItem('vtx_osk_mode') === '1';
     } catch {
-      return true;
+      return false;
     }
   });
   const useOnScreenKbRef = useRef<boolean>(useOnScreenKb);
   useOnScreenKbRef.current = useOnScreenKb;
   const oskQueueRef = useRef<Promise<void>>(Promise.resolve());
-  const [textInput, setTextInput] = useState('');
   const [showSideControls, setShowSideControls] = useState(true);
   const [isRefreshingStream, setIsRefreshingStream] = useState(false);
   const refreshSpinTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -2299,11 +2296,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     });
   };
 
-  // Physical external computer keyboard typing listener: catches keystrokes globally
-  // and routes them to the phone's on-screen keyboard (when OSK mode is ON) or direct input
+  // Physical external computer keyboard typing listener:
+  // Strictly gated by the Side Controls On-Screen Keyboard toggle — when OFF, typing is disabled;
+  // when ON, all keystrokes strictly tap the phone's on-screen QWERTY keyboard (no direct text injection).
   useEffect(() => {
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (!canControl) return;
+      if (!canControl || !useOnScreenKbRef.current) return;
 
       const target = e.target as HTMLElement | null;
       if (
@@ -2313,53 +2311,21 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           target.isContentEditable ||
           target.closest('input, textarea, [contenteditable="true"]'))
       ) {
-        return; // Allow typing in local web inputs (like the manual prompt bar or search bars)
+        return; // Allow typing in local web inputs
       }
 
       if (e.key === 'Backspace') {
         e.preventDefault();
-        if (!useOnScreenKbRef.current || !tapOnScreenKey('Backspace')) {
-          sendInput('key_event', { keyCode: 67 }); // AKEYCODE_DEL
-        }
-      } else if (e.key === 'Delete') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 112 }); // AKEYCODE_FORWARD_DEL
+        tapOnScreenKey('Backspace');
       } else if (e.key === 'Enter') {
         e.preventDefault();
-        if (!useOnScreenKbRef.current || !tapOnScreenKey('Enter')) {
-          sendInput('key_event', { keyCode: 66 }); // AKEYCODE_ENTER
-        }
-      } else if (e.key === 'Tab') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 61 }); // AKEYCODE_TAB
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 111 }); // AKEYCODE_ESCAPE
+        tapOnScreenKey('Enter');
       } else if (e.key === ' ' || e.code === 'Space') {
         e.preventDefault();
-        if (!useOnScreenKbRef.current || !tapOnScreenKey(' ')) {
-          sendInput('key_event', { keyCode: 62 }); // AKEYCODE_SPACE
-        }
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 19 });
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 20 });
-      } else if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 21 });
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 22 });
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        sendInput('key_event', { keyCode: 3 }); // AKEYCODE_HOME
+        tapOnScreenKey(' ');
       } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
-        if (!useOnScreenKbRef.current || !tapOnScreenKey(e.key)) {
-          sendInput('text', { text: e.key });
-        }
+        tapOnScreenKey(e.key);
       }
     };
 
@@ -2375,14 +2341,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     // Handled by global capture listener above
-  };
-
-  const handleSendTextSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!textInput.trim() || !canControl) return;
-    sendInput('text', { text: textInput });
-    setTextInput('');
-    setShowKeyboardInput(false);
   };
 
   const toggleFullscreen = () => {
@@ -2483,32 +2441,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           </button>
 
           <button
-            onClick={toggleOnScreenKb}
-            disabled={!canControl}
-            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${useOnScreenKb
-              ? 'bg-emerald-600/25 text-emerald-300 border border-emerald-500/40'
-              : 'bg-gray-800 text-gray-400 hover:text-gray-200 border border-gray-700'
-              }`}
-            title={useOnScreenKb ? 'PC keyboard taps the phone on-screen QWERTY keyboard (click to switch to direct text)' : 'PC keyboard sends direct text (click to tap phone on-screen keyboard)'}
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">{useOnScreenKb ? 'OSK: ON' : 'OSK: OFF'}</span>
-          </button>
-
-          <button
-            onClick={() => setShowKeyboardInput(!showKeyboardInput)}
-            disabled={!canControl}
-            className={`flex items-center gap-1.5 px-2 md:px-3 py-1 md:py-1.5 rounded-lg text-xs font-semibold transition ${showKeyboardInput
-              ? 'bg-purple-600 text-white shadow-lg shadow-purple-600/30'
-              : 'bg-gray-800 text-gray-300 hover:text-white border border-gray-700'
-              }`}
-            title="Type or paste text directly into remote device"
-          >
-            <Keyboard className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Type</span>
-          </button>
-
-          <button
             onClick={refreshStream}
             className="p-1 md:px-2.5 md:py-1.5 rounded-lg bg-gray-800 hover:bg-cyan-600/20 text-cyan-400 border border-gray-700 hover:border-cyan-500/40 transition active:scale-95"
             title="Refresh Stream Now"
@@ -2525,37 +2457,6 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           </button>
         </div>
       </div>
-
-      {/* Quick Text Input Prompt Bar */}
-      {showKeyboardInput && (
-        <form
-          onSubmit={handleSendTextSubmit}
-          className="flex items-center gap-2 p-3 bg-gray-900/90 border border-purple-500/40 rounded-2xl backdrop-blur shadow-xl animate-in fade-in slide-in-from-top duration-200"
-        >
-          <Keyboard className="h-4 w-4 text-purple-400 shrink-0 ml-1" />
-          <input
-            type="text"
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            placeholder="Type or paste text to inject into device (e.g. passwords, links, messages)..."
-            className="flex-1 bg-gray-950/80 border border-gray-700 focus:border-purple-500 text-white text-xs px-3 py-2 rounded-xl outline-none"
-            autoFocus
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold transition shadow-lg shadow-purple-600/30 active:scale-95"
-          >
-            Send
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowKeyboardInput(false)}
-            className="px-3 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-300 text-xs font-semibold transition"
-          >
-            Close
-          </button>
-        </form>
-      )}
 
       {/* Screen Viewer Centerpiece: Full-bleed edge-to-edge on mobile (ws-scrcpy layout), centered on desktop */}
       <div className="flex-1 flex items-center justify-center p-0 md:p-3 relative min-h-0 w-full overflow-hidden">
@@ -2788,6 +2689,22 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           </button>
 
           <div className="w-4 h-[1px] bg-gray-700/80 my-0.5"></div>
+
+          {/* On-Screen Keyboard Typing Toggle (ONLY keyboard mode: ON = PC keyboard taps phone QWERTY, OFF = PC typing disabled) */}
+          <button
+            onClick={toggleOnScreenKb}
+            disabled={!canControl}
+            className={`relative p-2 md:p-2.5 rounded-xl transition active:scale-90 ${useOnScreenKb
+              ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 shadow-md shadow-emerald-500/20'
+              : 'hover:bg-gray-800 text-gray-400 hover:text-gray-200'
+              }`}
+            title={useOnScreenKb ? 'On-Screen Keyboard: ON (PC keys tap phone QWERTY — click to turn OFF)' : 'On-Screen Keyboard: OFF (click to turn ON PC keyboard typing)'}
+          >
+            <Keyboard className="h-4 w-4 md:h-5 md:w-5" />
+            <span
+              className={`absolute top-1 right-1 h-2 w-2 rounded-full ${useOnScreenKb ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-gray-600'}`}
+            />
+          </button>
 
           {/* Rotate Orientation: instant 2-way toggle (Portrait <-> Landscape) */}
           <button
