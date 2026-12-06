@@ -155,19 +155,30 @@ export class SubscriptionService {
     };
 
     if (!org || targetPlan !== 'enterprise') return empty;
-    if (org.subscription_status !== 'active') return empty;
+    if (org.subscription_status !== 'active' && org.subscription_status !== 'trial_active') return empty;
     if (org.plan !== 'starter' && org.plan !== 'pro') return empty;
-    if (!org.current_period_end) return empty;
+
+    const endDateStr =
+      org.subscription_status === 'trial_active'
+        ? (org.trial_ends_at || org.current_period_end)
+        : (org.current_period_end || org.trial_ends_at);
+    if (!endDateStr) return empty;
 
     const nowMs = Date.now();
-    const endMs = new Date(org.current_period_end).getTime();
+    const endMs = new Date(endDateStr).getTime();
     if (Number.isNaN(endMs) || endMs <= nowMs) return empty;
 
-    const rawStartMs = org.current_period_start ? new Date(org.current_period_start).getTime() : NaN;
-    const totalCycleDays =
+    const startDateStr =
+      org.subscription_status === 'trial_active'
+        ? (org.trial_started_at || org.current_period_start)
+        : (org.current_period_start || org.trial_started_at);
+    const rawStartMs = startDateStr ? new Date(startDateStr).getTime() : NaN;
+    const rawSpanDays =
       !Number.isNaN(rawStartMs) && endMs > rawStartMs
-        ? Math.max(1, Math.min(365, Math.round((endMs - rawStartMs) / (24 * 3600 * 1000))))
+        ? Math.round((endMs - rawStartMs) / (24 * 3600 * 1000))
         : 30;
+    // Monthly billing cycles are at least 30 days so remaining days are always prorated fairly against the 30-day month
+    const totalCycleDays = Math.max(30, Math.min(365, rawSpanDays));
     const daysRemaining = Math.max(1, Math.min(totalCycleDays, Math.ceil((endMs - nowMs) / (24 * 3600 * 1000))));
     const daysUsed = Math.max(0, totalCycleDays - daysRemaining);
     const remainingRatio = daysRemaining / totalCycleDays;
@@ -197,7 +208,7 @@ export class SubscriptionService {
       unusedCreditUsd,
       targetRemainingCostUsd,
       proratedDueUsd,
-      preservedRenewalDate: org.current_period_end,
+      preservedRenewalDate: endDateStr,
     };
   }
   /**
@@ -625,9 +636,9 @@ export class SubscriptionService {
       let newPeriodStart = org.current_period_start || now.toISOString();
       let newPeriodEnd = new Date(now.getTime() + 30 * 24 * 3600 * 1000);
 
-      if (isProratedUpgrade && (pending?.preservedRenewalDate || org.current_period_end)) {
-        // Prorated mid-cycle upgrade: KEEP existing billing cycle & renewal date unchanged!
-        const preservedEndStr = pending?.preservedRenewalDate || org.current_period_end!;
+      if (isProratedUpgrade && (pending?.preservedRenewalDate || org.current_period_end || org.trial_ends_at)) {
+        // Prorated mid-cycle upgrade: KEEP existing billing cycle & renewal date unchanged (works for both active & admin-marked trial)!
+        const preservedEndStr = pending?.preservedRenewalDate || org.current_period_end || org.trial_ends_at!;
         const preservedEndMs = new Date(preservedEndStr).getTime();
         if (!Number.isNaN(preservedEndMs) && preservedEndMs > now.getTime()) {
           newPeriodEnd = new Date(preservedEndMs);

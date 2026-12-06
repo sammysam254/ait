@@ -287,7 +287,7 @@ export const SubscriptionPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
             <div className="p-3 rounded-xl bg-gray-950/60 border border-gray-800">
               <div className="text-gray-500">Device Quota</div>
               <div className="font-bold text-white flex items-center gap-1.5 mt-0.5">
@@ -304,8 +304,21 @@ export const SubscriptionPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="p-3 rounded-xl bg-gray-950/60 border border-gray-800 col-span-2 sm:col-span-1">
-              <div className="text-gray-500">Renewal Due Date</div>
+            <div className="p-3 rounded-xl bg-gray-950/60 border border-gray-800">
+              <div className="text-gray-500">Configured Plan Rate</div>
+              <div className="font-bold text-amber-300 flex items-center gap-1.5 mt-0.5">
+                <CreditCard className="h-3.5 w-3.5 text-amber-400" />
+                <span>
+                  ${subData?.plan === 'enterprise' ? enterprisePrice : starterPrice} / mo
+                  {(subData?.plan === 'enterprise' ? hasCustomEnterprise : hasCustomStarter) ? ' (Custom)' : ''}
+                </span>
+              </div>
+            </div>
+
+            <div className="p-3 rounded-xl bg-gray-950/60 border border-gray-800">
+              <div className="text-gray-500">
+                Renewal Due {subData?.daysRemaining > 0 ? `(${subData.daysRemaining}d left)` : ''}
+              </div>
               <div className="font-bold text-emerald-400 flex items-center gap-1.5 mt-0.5">
                 <Clock className="h-3.5 w-3.5" />
                 <span>
@@ -502,14 +515,18 @@ export const SubscriptionPage: React.FC = () => {
                 <h3 className="text-lg font-bold text-white">Enterprise</h3>
                 {upgradeQuote ? (
                   <div className="space-y-2.5">
+                    <div className="text-xs font-semibold text-emerald-300 leading-snug">
+                      Keep your current renewal date &amp; upgrade to Enterprise with:
+                    </div>
                     <div className="text-3xl font-extrabold text-emerald-400 flex items-baseline gap-2">
                       ${upgradeQuote.proratedDueUsd}
-                      <span className="text-xs font-semibold text-emerald-300">upgrade difference today</span>
+                      <span className="text-xs font-semibold text-gray-300">today</span>
+                      <span className="text-xs line-through text-gray-500 font-normal">${enterprisePrice}/mo</span>
                     </div>
                     <div className="p-3 rounded-2xl bg-gray-950/75 border border-emerald-500/30 text-[11px] space-y-1.5">
                       <div className="font-bold text-emerald-300 flex items-center justify-between">
-                        <span>Fair Prorated Upgrade</span>
-                        <span className="text-gray-400 font-normal">
+                        <span>Auto-Calculated Prorated Upgrade</span>
+                        <span className="text-gray-300 font-semibold">
                           {upgradeQuote.daysRemaining} of {upgradeQuote.totalCycleDays} days left
                         </span>
                       </div>
@@ -518,7 +535,7 @@ export const SubscriptionPage: React.FC = () => {
                         <span className="font-mono">${upgradeQuote.targetRemainingCostUsd}</span>
                       </div>
                       <div className="flex justify-between text-emerald-400">
-                        <span>Unused credit from ${upgradeQuote.currentPlanPaidUsd} Starter</span>
+                        <span>Credit from ${upgradeQuote.currentPlanPaidUsd} Starter rate</span>
                         <span className="font-mono">-${upgradeQuote.unusedCreditUsd}</span>
                       </div>
                       <div className="pt-1.5 border-t border-gray-800 flex justify-between font-bold text-white">
@@ -585,7 +602,7 @@ export const SubscriptionPage: React.FC = () => {
                   {actionLoading === 'pay-enterprise'
                     ? 'Opening Paystack...'
                     : upgradeQuote
-                      ? `Upgrade Now — Pay $${upgradeQuote.proratedDueUsd} Today`
+                      ? `Keep Renewal Date & Upgrade for $${upgradeQuote.proratedDueUsd}`
                       : `Pay $${enterprisePrice} / mo via Paystack`}
                 </span>
               </button>
