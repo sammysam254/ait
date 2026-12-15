@@ -630,8 +630,11 @@ async function ensureDeviceAwake(serial) {
   awakeInitializedAt.set(serial, now);
   try {
     const batchedShellCmd =
-      // Reset any previously overridden battery/thermal state back to real hardware sensors (fixes heat/battery warnings & heap dump popups)
+      // Reset any previously overridden battery/thermal state & clear Android heap-dump/error dialogs
       'dumpsys battery reset 2>/dev/null || true; ' +
+      'am clear-watch-heap -a 2>/dev/null || true; ' +
+      'settings put global send_action_app_error 0; ' +
+      'settings put global anr_show_background 0; ' +
       'settings put global stay_on_while_plugged_in 0; ' +
       'settings put global stay_awake 0; ' +
       'settings put system stay_awake 0; ' +
@@ -2526,11 +2529,9 @@ async function discoverAndSync() {
               }
             }
 
-            // Initiate or map screen stream for this device serial only if not yet active
-            if (!activeStreams.has(ser)) {
-              console.log(`[StreamBridge] 🚀 Auto-starting video stream for ${d.device_name} (${ser})...`);
-              startStream(devId, ser);
-            }
+            // On-demand streaming: only apply initial cleanup/battery-reset on discover;
+            // start scrcpy hardware encoder when a viewer actually connects (prevents 24/7 phone overheating & Android Heap Dump popups!)
+            ensureDeviceAwake(ser);
           }
         }
       } else if (resp.status === 403) {
@@ -2562,6 +2563,36 @@ let directStreamKey = '';
 const directViewers = new Map();       // serial -> Set<WebSocket> (video+control)
 const directCtrlViewers = new Map();   // serial -> Set<WebSocket> (ctrl-only)
 const directAudioEnabled = new Map();  // serial -> Set<WebSocket>
+const idleStopTimers = new Map();      // serial -> Timeout (45s cooldown after last viewer leaves)
+let directBoundPort = DIRECT_STREAM_PORT;
+let tunnelHealthFailures = 0;
+
+function cancelIdleStopTimer(serial) {
+  const t = idleStopTimers.get(serial);
+  if (t) {
+    clearTimeout(t);
+    idleStopTimers.delete(serial);
+  }
+}
+
+function scheduleIdleStopIfUnused(serial) {
+  cancelIdleStopTimer(serial);
+  const vset = directViewers.get(serial);
+  if ((vset && vset.size > 0) || streamingToCloud.has(serial)) return;
+  const t = setTimeout(() => {
+    idleStopTimers.delete(serial);
+    const cur = directViewers.get(serial);
+    if ((cur && cur.size > 0) || streamingToCloud.has(serial)) return;
+    const s = activeStreams.get(serial);
+    if (s) {
+      console.log(`[StreamBridge] ❄️ 0 viewers for 45s — stopping scrcpy to keep phone cool & free RAM (${serial})`);
+      try { s.stop(); } catch (e) {}
+      activeStreams.delete(serial);
+      cachedKeyframes.delete(serial);
+    }
+  }, 45_000);
+  idleStopTimers.set(serial, t);
+}
 
 function hasAnyDirectViewers() {
   for (const set of directViewers.values()) {
@@ -2668,7 +2699,10 @@ function removeDirectViewer(clientWs) {
   const vset = directViewers.get(serial);
   if (vset) {
     vset.delete(clientWs);
-    if (vset.size === 0) directViewers.delete(serial);
+    if (vset.size === 0) {
+      directViewers.delete(serial);
+      scheduleIdleStopIfUnused(serial);
+    }
   }
   const aset = directAudioEnabled.get(serial);
   if (aset) {
@@ -2873,6 +2907,7 @@ function startDirectStreamServer() {
       }
 
       // Primary Direct Video + Control + Audio WebSocket
+      cancelIdleStopTimer(targetSerial);
       if (!directViewers.has(targetSerial)) directViewers.set(targetSerial, new Set());
       directViewers.get(targetSerial).add(clientWs);
 
@@ -2987,11 +3022,39 @@ function startDirectStreamServer() {
     directHttpServer.listen(port, '127.0.0.1', () => {
       const addr = directHttpServer.address();
       const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+      directBoundPort = boundPort;
       console.log(`[DirectStream] 🚀 Local Direct WebSocket Server listening on 127.0.0.1:${boundPort}`);
       startCloudflaredTunnel(boundPort);
     });
   };
   listenOnPort(DIRECT_STREAM_PORT);
+
+  // Self-healing Cloudflare Tunnel watchdog (fixes stale code 1006 / HTTP 530 tunnels automatically)
+  setInterval(async () => {
+    if (!directStreamUrl || !cloudflaredProc) return;
+    const healthUrl = `${directStreamUrl.replace(/^wss:/i, 'https:')}/health`;
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 6000);
+      const r = await fetch(healthUrl, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.ok) {
+        tunnelHealthFailures = 0;
+        return;
+      }
+      tunnelHealthFailures++;
+    } catch (e) {
+      tunnelHealthFailures++;
+    }
+    if (tunnelHealthFailures >= 2) {
+      tunnelHealthFailures = 0;
+      console.warn(`[DirectStream] 🔄 Tunnel health check failed (${healthUrl}) — restarting cloudflared for fresh URL...`);
+      directStreamUrl = '';
+      try { cloudflaredProc?.kill(); } catch (e) {}
+      cloudflaredProc = null;
+      startCloudflaredTunnel(directBoundPort);
+    }
+  }, 30_000);
 }
 
 // Periodic heartbeat with automatic multi-server failover
