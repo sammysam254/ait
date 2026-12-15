@@ -147,25 +147,14 @@ export class EnrollmentService {
       agent.last_heartbeat = new Date().toISOString();
       agent.updated_at = new Date().toISOString();
     } else {
-      // Strict host computer quota enforcement per plan — auto-clean disconnected/stale agents first so fresh hosts enroll cleanly
+      // Strict host computer quota enforcement per plan
       const { DeviceService } = require('./deviceService');
       const limits = DeviceService.getOrgPlanLimits(orgId);
-      const staleCutoffMs = Date.now() - 90_000;
-      const allOrgAgents = Array.from(inMemoryDb.agents.values()).filter(a => a.organization_id === orgId && a.status !== 'revoked');
-      const staleAgents = allOrgAgents.filter(a => {
-        const hb = a.last_heartbeat ? new Date(a.last_heartbeat).getTime() : 0;
-        return a.status === 'offline' || Number.isNaN(hb) || hb < staleCutoffMs;
-      });
-      if (!limits.unlimited && allOrgAgents.length >= limits.maxAgents && staleAgents.length > 0) {
-        for (const stale of staleAgents) {
-          this.revokeAgent(stale.id, orgId, 'system_stale_cleanup', true);
-        }
-      }
       const existingOrgAgents = Array.from(inMemoryDb.agents.values()).filter(a => a.organization_id === orgId && a.status !== 'revoked');
       if (!limits.unlimited && existingOrgAgents.length >= limits.maxAgents) {
         return {
           success: false,
-          error: `Host computer limit for this plan achieved (max ${limits.maxAgents} active host computers on ${limits.planName} plan). Kindly pay for a higher plan or disconnect an unused host computer.`,
+          error: `Host computer limit for this plan achieved (max ${limits.maxAgents} host computers on ${limits.planName} plan). Kindly pay for a higher plan to add more host computers.`,
         };
       }
 

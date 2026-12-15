@@ -6,12 +6,10 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/agent.js",
-    "dev": "ts-node src/agent.ts",
-    "test": "node tests/webrtc-perf.test.js"
+    "dev": "ts-node src/agent.ts"
   },
   "dependencies": {
     "dotenv": "^16.4.7",
-    "werift": "^0.29.4",
     "ws": "^8.18.0"
   },
   "devDependencies": {

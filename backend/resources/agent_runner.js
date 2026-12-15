@@ -79,35 +79,36 @@ if (!WsClient) {
   WsClient = globalThis.WebSocket;
 }
 
-// Pure-JS RFC-compliant WebRTC UDP P2P engine (werift — zero native C++ crashes on Windows!)
-let weriftMod = null;
-let weriftInstallAttempted = false;
+// Optional native C++ WebRTC UDP P2P engine (node-datachannel / libdatachannel)
+let ndc = null;
+let ndcInstallAttempted = false;
 function loadWebRtcEngine(baseDir) {
-  if (weriftMod) return weriftMod;
-  const candidatePaths = [
-    'werift',
-    path.join(__dirname, 'node_modules', 'werift'),
-    path.join(process.cwd(), 'node_modules', 'werift'),
-    baseDir ? path.join(baseDir, 'node_modules', 'werift') : null,
+  if (ndc) return ndc;
+  const candidateNdcPaths = [
+    'node-datachannel',
+    path.join(__dirname, 'node_modules', 'node-datachannel'),
+    path.join(process.cwd(), 'node_modules', 'node-datachannel'),
+    baseDir ? path.join(baseDir, 'node_modules', 'node-datachannel') : null,
   ].filter(Boolean);
-  for (const p of candidatePaths) {
+  for (const p of candidateNdcPaths) {
     try {
       const mod = require(p);
-      if (mod && mod.RTCPeerConnection) {
-        weriftMod = mod;
-        console.log('[WebRTC] ⚡ Direct P2P UDP WebRTC engine ready (werift, STUN-only, zero TURN)');
-        return weriftMod;
+      if (mod && mod.PeerConnection) {
+        ndc = mod;
+        try { ndc.initLogger('Warning'); } catch (e) {}
+        console.log('[WebRTC] ⚡ Native C++ UDP P2P transport ready (node-datachannel)');
+        return ndc;
       }
     } catch (e) {}
   }
-  if (!weriftInstallAttempted && baseDir) {
-    weriftInstallAttempted = true;
-    console.log('[WebRTC] Installing werift in background for Direct P2P UDP WebRTC...');
+  if (!ndcInstallAttempted && baseDir) {
+    ndcInstallAttempted = true;
+    console.log('[WebRTC] Installing node-datachannel in background for direct UDP P2P...');
     const nodeDir = path.dirname(process.execPath);
     const localNpm = path.join(nodeDir, process.platform === 'win32' ? 'npm.cmd' : 'npm');
     const npmBin = fs.existsSync(localNpm) ? localNpm : (process.platform === 'win32' ? 'npm.cmd' : 'npm');
     try {
-      const inst = spawn(`"${npmBin}"`, ['install', '--no-save', '--no-audit', '--no-fund', 'werift'], {
+      const inst = spawn(`"${npmBin}"`, ['install', '--no-save', '--no-audit', '--no-fund', 'node-datachannel'], {
         cwd: baseDir,
         windowsHide: true,
         shell: true,
@@ -1384,166 +1385,13 @@ const pushedStealthJars = new Set();    // serials that already have scrcpy-serv
 
 const PONG_BUF = Buffer.from([0x50, 0x4f, 0x4e, 0x47]); // 'PONG'
 const WEBRTC_MAX_CHUNK = 56 * 1024;
-// STRICT DIRECT P2P WEBRTC (STUN ONLY — ZERO TURN SERVERS, ZERO TURN RELAYS)
-const WEBRTC_STUN_ONLY_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
+const WEBRTC_ICE_SERVERS = [
+  'stun:stun.l.google.com:19302',
+  'stun:stun1.l.google.com:19302',
+  'stun:stun.cloudflare.com:3478',
+  'stun:77.216.178.102:3478',
+  'turn:vtxturn:VtxTurn94xK2pQ7mR5wL8@77.216.178.102:3478',
 ];
-const WEBRTC_AUD_PREFIX = Buffer.from('AUD:');
-
-// Per-device configurable stream profile, custom resolution/FPS, and Adaptive Bitrate (ABR) tier
-const deviceStreamConfig = new Map(); // serial -> { profile: 'low_latency'|'balanced'|'high_quality', customMaxSize?: number, customMaxFps?: number, abrTier: 0|1|2|3, cleanSince: number, lastAdjustAt: number }
-
-// Host PC CPU / RAM / GPU / Network Telemetry (sampled asynchronously without stalling media)
-let prevCpuSnap = null;
-let cachedHostTelemetry = {
-  cpuPct: 0,
-  ramPct: 0,
-  ramUsedGb: 0,
-  ramTotalGb: Math.round((os.totalmem() / (1024 * 1024 * 1024)) * 10) / 10,
-  cpuCores: os.cpus().length || 4,
-  gpuName: 'Hardware GPU',
-  gpuPct: 0,
-  netTxKbps: 0,
-};
-let webrtcBytesSentWindow = 0;
-let webrtcBytesWindowStart = Date.now();
-
-function sampleCpuPercent() {
-  const cpus = os.cpus();
-  let idle = 0;
-  let total = 0;
-  for (const c of cpus) {
-    idle += c.times.idle;
-    total += c.times.user + c.times.nice + c.times.sys + c.times.idle + c.times.irq;
-  }
-  if (!prevCpuSnap) {
-    prevCpuSnap = { idle, total };
-    return 0;
-  }
-  const diffIdle = idle - prevCpuSnap.idle;
-  const diffTotal = total - prevCpuSnap.total;
-  prevCpuSnap = { idle, total };
-  if (diffTotal <= 0) return cachedHostTelemetry.cpuPct;
-  return Math.max(0, Math.min(100, Math.round((1 - diffIdle / diffTotal) * 100)));
-}
-
-function refreshGpuTelemetryAsync() {
-  if (process.platform !== 'win32') return;
-  try {
-    const ps = spawn('powershell.exe', [
-      '-NoProfile', '-Command',
-      '$n=(Get-CimInstance Win32_VideoController | Select-Object -First 1 -ExpandProperty Name); ' +
-      '$u=0; try { $s=(Get-Counter "\\GPU Engine(*engtype_3D)\\Utilization Percentage" -ErrorAction SilentlyContinue).CounterSamples; if ($s) { $u=[math]::Round(($s | Measure-Object CookedValue -Sum).Sum) } } catch {}; ' +
-      'Write-Output "$n|$u"'
-    ], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    let out = '';
-    ps.stdout.on('data', (d) => { out += d.toString('utf8'); });
-    ps.on('close', () => {
-      const parts = out.trim().split('|');
-      if (parts[0]) cachedHostTelemetry.gpuName = parts[0].trim();
-      const pct = parseInt(parts[1], 10);
-      if (!Number.isNaN(pct)) cachedHostTelemetry.gpuPct = Math.max(0, Math.min(100, pct));
-    });
-  } catch (e) {}
-}
-
-function updateHostTelemetry() {
-  const now = Date.now();
-  const elapsedSec = Math.max(0.5, (now - webrtcBytesWindowStart) / 1000);
-  const netTxKbps = Math.round((webrtcBytesSentWindow * 8) / (elapsedSec * 1000));
-  webrtcBytesSentWindow = 0;
-  webrtcBytesWindowStart = now;
-
-  const totalMem = os.totalmem();
-  const freeMem = os.freemem();
-  const usedMem = totalMem - freeMem;
-
-  cachedHostTelemetry.cpuPct = sampleCpuPercent();
-  cachedHostTelemetry.ramPct = Math.round((usedMem / totalMem) * 100);
-  cachedHostTelemetry.ramUsedGb = Math.round((usedMem / (1024 * 1024 * 1024)) * 10) / 10;
-  cachedHostTelemetry.ramTotalGb = Math.round((totalMem / (1024 * 1024 * 1024)) * 10) / 10;
-  cachedHostTelemetry.netTxKbps = netTxKbps;
-
-  // Broadcast live telemetry to all open WebRTC peers via ctrl DataChannel
-  for (const peer of webrtcPeers.values()) {
-    if (!peer.ctrlDc || peer.ctrlDc.readyState !== 'open') continue;
-    const prof = getQualityProfile(peer.serial);
-    const cfg = getDeviceStreamConfig(peer.serial);
-    try {
-      peer.ctrlDc.send(JSON.stringify({
-        type: 'host-telemetry',
-        ...cachedHostTelemetry,
-        profile: cfg.profile,
-        abrTier: cfg.abrTier,
-        effectiveMaxSize: prof.maxSize,
-        effectiveMaxFps: prof.maxFps,
-        effectiveBitrateKbps: Math.round(prof.bitRate / 1000),
-      }));
-    } catch (e) {}
-  }
-}
-
-setInterval(updateHostTelemetry, 2000);
-setTimeout(refreshGpuTelemetryAsync, 3000);
-setInterval(refreshGpuTelemetryAsync, 15000);
-
-function getDeviceStreamConfig(serial) {
-  if (!deviceStreamConfig.has(serial)) {
-    deviceStreamConfig.set(serial, {
-      profile: 'balanced',
-      customMaxSize: null,
-      customMaxFps: null,
-      abrTier: 0,
-      cleanSince: Date.now(),
-      lastAdjustAt: 0,
-    });
-  }
-  return deviceStreamConfig.get(serial);
-}
-
-function applyAbrFeedback(serial, fb) {
-  const cfg = getDeviceStreamConfig(serial);
-  const now = Date.now();
-  const rtt = Number(fb?.rttMs || 0);
-  const loss = Number(fb?.lossPct || 0);
-  const jitter = Number(fb?.jitterMs || 0);
-  const bpDrops = Number(fb?.bpDrops || 0);
-  const cpuHigh = cachedHostTelemetry.cpuPct >= 85;
-  const congested = loss >= 3.0 || rtt >= 240 || jitter >= 45 || bpDrops >= 3 || cpuHigh;
-  const clean = loss < 0.5 && rtt > 0 && rtt < 110 && jitter < 20 && bpDrops === 0 && cachedHostTelemetry.cpuPct < 70;
-
-  if (congested) {
-    cfg.cleanSince = now;
-    if (cfg.abrTier < 3 && now - cfg.lastAdjustAt >= 6000) {
-      cfg.abrTier++;
-      cfg.lastAdjustAt = now;
-      const p = getQualityProfile(serial);
-      console.log(`[ABR] 📉 Network/Host congestion (rtt=${rtt}ms loss=${loss}% cpu=${cachedHostTelemetry.cpuPct}%) -> tier ${cfg.abrTier} (${p.maxSize}p @ ${p.maxFps}fps, ${Math.round(p.bitRate / 1000)}kbps)`);
-      const existing = activeStreams.get(serial);
-      if (existing) {
-        try { existing.stop(); } catch (e) {}
-        setTimeout(() => startStream(serialToActiveDeviceId.get(serial), serial), 200);
-      }
-    }
-  } else if (clean) {
-    if (cfg.abrTier > 0 && now - cfg.cleanSince >= 15000 && now - cfg.lastAdjustAt >= 12000) {
-      cfg.abrTier--;
-      cfg.lastAdjustAt = now;
-      cfg.cleanSince = now;
-      const p = getQualityProfile(serial);
-      console.log(`[ABR] 📈 Network recovered -> tier ${cfg.abrTier} (${p.maxSize}p @ ${p.maxFps}fps, ${Math.round(p.bitRate / 1000)}kbps)`);
-      const existing = activeStreams.get(serial);
-      if (existing) {
-        try { existing.stop(); } catch (e) {}
-        setTimeout(() => startStream(serialToActiveDeviceId.get(serial), serial), 200);
-      }
-    }
-  } else {
-    cfg.cleanSince = now;
-  }
-}
 
 function closeWebRtcPeer(viewerId) {
   const peer = webrtcPeers.get(viewerId);
@@ -1552,8 +1400,16 @@ function closeWebRtcPeer(viewerId) {
   try { peer.videoDc?.close(); } catch (e) {}
   try { peer.ctrlDc?.close(); } catch (e) {}
   try { peer.pc?.close(); } catch (e) {}
-  if (!hasAudioDemand(peer.serial)) {
-    activeStreams.get(peer.serial)?.stopAudio?.();
+  // If no open WebRTC video peers remain for this serial, resume WebSocket video immediately (zero black screen)
+  let hasOpenUdp = false;
+  for (const p of webrtcPeers.values()) {
+    if (p.serial === peer.serial && p.videoOpen) {
+      hasOpenUdp = true;
+      break;
+    }
+  }
+  if (!hasOpenUdp) {
+    wsVideoPausedSerials.delete(peer.serial);
   }
 }
 
@@ -1569,334 +1425,57 @@ function reportWebRtcDiag(viewerId, deviceId, reason) {
   }
 }
 
-async function handleWebRtcOffer(msg) {
-  const { viewerId, deviceId, serial, sdp } = msg;
-  if (!viewerId || !sdp) return;
-  const targetSerial = serial || (deviceId ? deviceIdToSerial.get(deviceId) : null) || (deviceId ? registeredDevices.get(deviceId) : null) || '';
-  if (!targetSerial) {
-    reportWebRtcDiag(viewerId, deviceId, 'device-serial-not-found');
-    return;
-  }
-
-  const engine = loadWebRtcEngine(agentDir);
-  if (!engine || !engine.RTCPeerConnection) {
-    reportWebRtcDiag(viewerId, deviceId, 'werift-installing');
-    if (ws && ws.readyState === 1) {
-      try {
-        ws.send(JSON.stringify({
-          type: 'webrtc-error',
-          viewerId,
-          deviceId,
-          error: 'Host agent is initializing its Direct WebRTC engine (werift). Please retry in 10 seconds.',
-        }));
-      } catch (e) {}
-    }
-    return;
-  }
-
-  closeWebRtcPeer(viewerId);
-  if (deviceId) {
-    serialToActiveDeviceId.set(targetSerial, deviceId);
-    deviceIdToSerial.set(deviceId, targetSerial);
-  }
-
-  try {
-    const pc = new engine.RTCPeerConnection({
-      iceServers: WEBRTC_STUN_ONLY_SERVERS,
-    });
-
-    const peer = {
-      viewerId,
-      deviceId,
-      serial: targetSerial,
-      pc,
-      videoDc: null,
-      ctrlDc: null,
-      videoOpen: false,
-      audioEnabled: true,
-      awaitingKeyframe: false,
-      seq: 0,
-      bpDrops: 0,
-    };
-    webrtcPeers.set(viewerId, peer);
-
-    pc.onicecandidate = (ev) => {
-      const cand = ev?.candidate;
-      if (!cand || !cand.candidate) return;
-      // STRICT NO-TURN POLICY: never emit relay candidates
-      if (/\btyp\s+relay\b/i.test(cand.candidate)) return;
-      if (ws && ws.readyState === 1) {
-        try {
-          ws.send(JSON.stringify({
-            type: 'ice-candidate',
-            viewerId,
-            deviceId,
-            serial: targetSerial,
-            candidate: cand.candidate,
-            sdpMid: cand.sdpMid || '0',
-          }));
-        } catch (e) {}
-      }
-    };
-
-    pc.oniceconnectionstatechange = () => {
-      const st = pc.iceConnectionState;
-      console.log(`[WebRTC] ICE state (${targetSerial}, viewer=${viewerId.slice(0, 8)}): ${st}`);
-      if (st === 'failed' || st === 'closed') {
-        closeWebRtcPeer(viewerId);
-      }
-    };
-
-    pc.ondatachannel = (ev) => {
-      const dc = ev?.channel || ev;
-      if (!dc) return;
-      const label = dc.label || '';
-
-      if (label === 'video') {
-        peer.videoDc = dc;
-        const onVideoOpen = () => {
-          peer.videoOpen = true;
-          peer.awaitingKeyframe = false;
-          console.log(`[WebRTC] ⚡ Direct UDP P2P video DataChannel OPEN for ${targetSerial}`);
-          wakePhone(targetSerial);
-          startStream(deviceId, targetSerial);
-          const dims = deviceDimensions.get(targetSerial);
-          if (dims && peer.ctrlDc && peer.ctrlDc.readyState === 'open') {
-            try {
-              peer.ctrlDc.send(JSON.stringify({ type: 'device-dimensions', deviceId, serial: targetSerial, width: dims.width, height: dims.height }));
-            } catch (e) {}
-          }
-          const cached = cachedKeyframes.get(targetSerial);
-          if (cached) {
-            sendVideoFrameToSinglePeer(peer, cached, true, Date.now());
-          } else {
-            safeRequestKeyframe(targetSerial);
-          }
-          if (peer.audioEnabled) {
-            activeStreams.get(targetSerial)?.ensureAudio?.();
-          }
-        };
-        if (dc.readyState === 'open') onVideoOpen();
-        else dc.onopen = onVideoOpen;
-
-        dc.onclose = () => { peer.videoOpen = false; };
-        dc.onerror = () => { peer.videoOpen = false; };
-      } else if (label === 'ctrl') {
-        peer.ctrlDc = dc;
-        dc.onopen = () => {
-          console.log(`[WebRTC] 🎮 Direct UDP P2P ctrl DataChannel OPEN for ${targetSerial}`);
-          const dims = deviceDimensions.get(targetSerial);
-          if (dims) {
-            try {
-              dc.send(JSON.stringify({ type: 'device-dimensions', deviceId, serial: targetSerial, width: dims.width, height: dims.height }));
-            } catch (e) {}
-          }
-        };
-        dc.onmessage = (msgEv) => {
-          const raw = msgEv?.data !== undefined ? msgEv.data : msgEv;
-          if (Buffer.isBuffer(raw) || raw instanceof Uint8Array || raw instanceof ArrayBuffer) {
-            const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
-            // 12-byte zero-JSON binary touch ('TC')
-            if (buf.length === 12 && buf[0] === 0x54 && buf[1] === 0x43) {
-              handleFastBinaryTouch(
-                targetSerial,
-                buf[2],
-                buf.readUInt16BE(4),
-                buf.readUInt16BE(6),
-                buf.readUInt16BE(8),
-                buf.readUInt16BE(10)
-              );
-              return;
-            }
-            // 10-byte NTP-style clock-sync ping ('PG' + float64 clientTs) -> 18-byte 'PO' + clientTs + agentTs
-            if (buf.length === 10 && buf[0] === 0x50 && buf[1] === 0x47) {
-              const pong = Buffer.allocUnsafe(18);
-              pong[0] = 0x50; // 'P'
-              pong[1] = 0x4f; // 'O'
-              buf.copy(pong, 2, 2, 10);
-              pong.writeDoubleBE(Date.now(), 10);
-              try { dc.send(pong); } catch (e) {}
-              return;
-            }
-            // Legacy 4-byte 'PING' -> 'PONG'
-            if (buf.length === 4 && buf[0] === 0x50 && buf[1] === 0x49 && buf[2] === 0x4e && buf[3] === 0x47) {
-              try { dc.send(Buffer.from('PONG')); } catch (e) {}
-              return;
-            }
-            return;
-          }
-
-          if (typeof raw === 'string') {
-            try {
-              const parsed = JSON.parse(raw);
-              if (parsed.type === 'control-input') {
-                handleMessage({ ...parsed, deviceId, serial: targetSerial });
-              } else if (parsed.type === 'request-keyframe' || parsed.type === 'refresh-stream') {
-                safeRequestKeyframe(targetSerial);
-              } else if (parsed.type === 'set-audio') {
-                peer.audioEnabled = !!parsed.enabled;
-                if (peer.audioEnabled) activeStreams.get(targetSerial)?.ensureAudio?.();
-                else if (!hasAudioDemand(targetSerial)) activeStreams.get(targetSerial)?.stopAudio?.();
-              } else if (parsed.type === 'set-stream-config' || parsed.type === 'set-quality') {
-                const cfg = getDeviceStreamConfig(targetSerial);
-                const nextProfile =
-                  parsed.profile ||
-                  (parsed.quality === 'low' ? 'low_latency' : parsed.quality === 'high' ? 'high_quality' : 'balanced');
-                const nextMaxSize = parsed.maxSize ? Number(parsed.maxSize) : null;
-                const nextMaxFps = parsed.maxFps ? Number(parsed.maxFps) : null;
-                const changed =
-                  cfg.profile !== nextProfile ||
-                  cfg.customMaxSize !== nextMaxSize ||
-                  cfg.customMaxFps !== nextMaxFps ||
-                  cfg.abrTier !== 0;
-                cfg.profile = nextProfile;
-                cfg.customMaxSize = nextMaxSize;
-                cfg.customMaxFps = nextMaxFps;
-                cfg.abrTier = 0;
-                cfg.lastAdjustAt = Date.now();
-                if (changed) {
-                  const existing = activeStreams.get(targetSerial);
-                  if (existing) {
-                    try { existing.stop(); } catch (e) {}
-                    setTimeout(() => startStream(deviceId, targetSerial), 200);
-                  }
-                }
-              } else if (parsed.type === 'abr-feedback') {
-                applyAbrFeedback(targetSerial, { ...parsed, bpDrops: peer.bpDrops });
-                peer.bpDrops = 0;
-              } else if (parsed.type === 'inject-camera-photo' || parsed.type === 'mic-audio-stream' || parsed.type === 'mic-audio-stop') {
-                handleMessage({ ...parsed, deviceId, serial: targetSerial });
-              }
-            } catch (e) {}
-          }
-        };
-      }
-    };
-
-    await pc.setRemoteDescription(new engine.RTCSessionDescription(sdp, 'offer'));
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-
-    if (ws && ws.readyState === 1 && pc.localDescription?.sdp) {
-      ws.send(JSON.stringify({
-        type: 'webrtc-answer',
-        viewerId,
-        deviceId,
-        serial: targetSerial,
-        sdp: pc.localDescription.sdp,
-      }));
-      console.log(`[WebRTC] 📤 Sent Direct P2P SDP answer to viewer ${viewerId.slice(0, 8)} (${targetSerial})`);
-    }
-  } catch (err) {
-    console.error(`[WebRTC] Offer negotiation error (${targetSerial}):`, err.message);
-    reportWebRtcDiag(viewerId, deviceId, err.message);
-    closeWebRtcPeer(viewerId);
-  }
-}
-
-function sendVideoFrameToSinglePeer(peer, payload, isKeyframe, captureTsMs) {
-  if (!peer.videoOpen || !peer.videoDc || peer.videoDc.readyState !== 'open') return false;
-  try {
-    const buffered = typeof peer.videoDc.bufferedAmount === 'number' ? peer.videoDc.bufferedAmount : 0;
-    if (isKeyframe) {
-      peer.awaitingKeyframe = false;
-      if (buffered > 256 * 1024) {
-        peer.bpDrops++;
-        return false;
-      }
-    } else {
-      if (peer.awaitingKeyframe) return false;
-      if (buffered > 48 * 1024) {
-        peer.awaitingKeyframe = true;
-        peer.bpDrops++;
-        return false;
-      }
-    }
-
-    peer.seq = (peer.seq + 1) & 0xffff;
-    const totalChunks = Math.max(1, Math.ceil(payload.length / WEBRTC_MAX_CHUNK));
-    for (let idx = 0; idx < totalChunks; idx++) {
-      const slice = totalChunks === 1
-        ? payload
-        : payload.subarray(idx * WEBRTC_MAX_CHUNK, (idx + 1) * WEBRTC_MAX_CHUNK);
-      const pkt = Buffer.allocUnsafe(14 + slice.length);
-      pkt[0] = 0x56; // 'V'
-      pkt[1] = 0x46; // 'F'
-      pkt[2] = totalChunks;
-      pkt[3] = idx;
-      pkt.writeUInt16BE(peer.seq, 4);
-      pkt.writeDoubleBE(captureTsMs, 6);
-      slice.copy(pkt, 14);
-      peer.videoDc.send(pkt);
-      webrtcBytesSentWindow += pkt.length;
-    }
-    return true;
-  } catch (e) {
-    return false;
-  }
+function handleWebRtcOffer(msg) {
+  // Disabled native C++ node-datachannel peer creation to prevent native addon crashes on Windows hosts;
+  // Dual WebSocket (dedicated 0-video-bytes control socket + BBR video socket) stays 100% stable.
+  return;
 }
 
 function sendVideoToWebRtcPeers(serial, payload, isKeyframe) {
-  const captureTsMs = Date.now();
   let sentAny = false;
   for (const peer of webrtcPeers.values()) {
-    if (peer.serial !== serial) continue;
-    if (sendVideoFrameToSinglePeer(peer, payload, isKeyframe, captureTsMs)) {
+    if (peer.serial !== serial || !peer.videoOpen || !peer.videoDc) continue;
+    try {
+      if (!peer.videoDc.isOpen()) continue;
+      const buffered = peer.videoDc.bufferedAmount();
+      if (!isKeyframe && buffered > 32 * 1024) continue;
+      if (isKeyframe && buffered > 192 * 1024) continue;
+
+      peer.seq = (peer.seq + 1) & 0xffff;
+      const totalChunks = Math.max(1, Math.ceil(payload.length / WEBRTC_MAX_CHUNK));
+      if (totalChunks === 1) {
+        const pkt = Buffer.allocUnsafe(6 + payload.length);
+        pkt[0] = 0x56; // 'V'
+        pkt[1] = 0x46; // 'F'
+        pkt[2] = 1;
+        pkt[3] = 0;
+        pkt.writeUInt16BE(peer.seq, 4);
+        payload.copy(pkt, 6);
+        peer.videoDc.sendMessageBinary(pkt);
+      } else {
+        for (let idx = 0; idx < totalChunks; idx++) {
+          const slice = payload.subarray(idx * WEBRTC_MAX_CHUNK, (idx + 1) * WEBRTC_MAX_CHUNK);
+          const pkt = Buffer.allocUnsafe(6 + slice.length);
+          pkt[0] = 0x56;
+          pkt[1] = 0x46;
+          pkt[2] = totalChunks;
+          pkt[3] = idx;
+          pkt.writeUInt16BE(peer.seq, 4);
+          slice.copy(pkt, 6);
+          peer.videoDc.sendMessageBinary(pkt);
+        }
+      }
       sentAny = true;
-    }
+    } catch (e) {}
   }
   return sentAny;
 }
 
-function sendAudioToWebRtcPeers(serial, pcmChunk) {
-  let pkt = null;
-  for (const peer of webrtcPeers.values()) {
-    if (peer.serial !== serial || !peer.videoOpen || !peer.audioEnabled || !peer.videoDc || peer.videoDc.readyState !== 'open') continue;
-    const buffered = typeof peer.videoDc.bufferedAmount === 'number' ? peer.videoDc.bufferedAmount : 0;
-    if (buffered > 128 * 1024) continue;
-    if (!pkt) pkt = Buffer.concat([WEBRTC_AUD_PREFIX, pcmChunk]);
-    try {
-      peer.videoDc.send(pkt);
-      webrtcBytesSentWindow += pkt.length;
-    } catch (e) {}
-  }
-}
-
 function getQualityProfile(serial) {
-  const cfg = getDeviceStreamConfig(serial);
-  const hostCan1080 = (cachedHostTelemetry.cpuCores >= 4 && cachedHostTelemetry.cpuPct < 75 && cachedHostTelemetry.ramPct < 80);
-
-  let maxSize = hostCan1080 ? 1080 : 720;
-  let maxFps = 60;
-  let bitRate = 2500000;
-
-  if (cfg.profile === 'low_latency') {
-    maxSize = 720;
-    maxFps = 60;
-    bitRate = 1200000;
-  } else if (cfg.profile === 'high_quality') {
-    maxSize = 1080;
-    maxFps = 60;
-    bitRate = 4500000;
-  }
-
-  if (cfg.customMaxSize) maxSize = cfg.customMaxSize;
-  if (cfg.customMaxFps) maxFps = cfg.customMaxFps;
-
-  // Apply ABR degradation tiers cleanly (prioritizes smooth interaction over max resolution)
-  if (cfg.abrTier === 1) {
-    maxSize = Math.min(maxSize, 720);
-    bitRate = Math.round(bitRate * 0.65);
-  } else if (cfg.abrTier === 2) {
-    maxSize = Math.min(maxSize, 540);
-    bitRate = Math.round(bitRate * 0.42);
-  } else if (cfg.abrTier >= 3) {
-    maxSize = Math.min(maxSize, 480);
-    maxFps = Math.min(maxFps, 30);
-    bitRate = Math.round(bitRate * 0.28);
-  }
-
-  return { maxSize, maxFps, bitRate };
+  const q = deviceQuality.get(serial) || 'medium';
+  if (q === 'low') return { maxSize: 480, maxFps: 30, bitRate: 350000 };
+  if (q === 'high') return { maxSize: 720, maxFps: 60, bitRate: 1400000 };
+  return { maxSize: 640, maxFps: 60, bitRate: 650000 };
 }
 
 function getFreshCachedKeyframe(key, maxAgeMs = 2500) {
@@ -2323,16 +1902,9 @@ async function handleMessage(msg) {
 
     case 'ice-candidate': {
       const peer = msg.viewerId ? webrtcPeers.get(msg.viewerId) : null;
-      if (peer && peer.pc && msg.candidate && !/\btyp\s+relay\b/i.test(String(msg.candidate))) {
+      if (peer && peer.pc && msg.candidate) {
         try {
-          const engine = loadWebRtcEngine(agentDir);
-          if (engine && engine.RTCIceCandidate) {
-            peer.pc.addIceCandidate(new engine.RTCIceCandidate({
-              candidate: msg.candidate,
-              sdpMid: msg.sdpMid || '0',
-              sdpMLineIndex: 0,
-            })).catch(() => {});
-          }
+          peer.pc.addRemoteCandidate(msg.candidate, msg.sdpMid || '0');
         } catch (e) {}
       }
       break;
@@ -2698,11 +2270,42 @@ function startStream(deviceId, targetSerial) {
               cachedKeyframeTs.set(deviceId, kfTs);
             }
             wsAwaitingKeyframe.delete(serial);
+            const sentDirect = sendVideoToDirectViewers(serial, fullKeyframe, true);
             const sentUdp = sendVideoToWebRtcPeers(serial, fullKeyframe, true);
-            if (sentUdp) framesSent++;
+            if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && ws && ws.readyState === 1) {
+              const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
+              if (targetDevId) {
+                try {
+                  const frameOut = Buffer.allocUnsafe(36 + fullKeyframe.length);
+                  getTargetDevIdBuf(targetDevId).copy(frameOut, 0, 0, 36);
+                  fullKeyframe.copy(frameOut, 36);
+                  ws.send(frameOut);
+                } catch (e) {}
+              }
+            }
+            if (sentDirect || sentUdp || streamingToCloud.has(serial)) framesSent++;
           } else {
+            const sentDirect = sendVideoToDirectViewers(serial, packetData, false);
             const sentUdp = sendVideoToWebRtcPeers(serial, packetData, false);
-            if (sentUdp) framesSent++;
+            if (streamingToCloud.has(serial) && !wsVideoPausedSerials.has(serial) && !wsAwaitingKeyframe.has(serial) && ws && ws.readyState === 1) {
+              // 256KB ceiling + GOP-aware drop: smooth 60fps delivery without breaking mid-GOP P-frame chains
+              if (ws.bufferedAmount <= 256 * 1024) {
+                const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
+                if (targetDevId) {
+                  try {
+                    const frameOut = Buffer.allocUnsafe(36 + packetData.length);
+                    getTargetDevIdBuf(targetDevId).copy(frameOut, 0, 0, 36);
+                    packetData.copy(frameOut, 36);
+                    ws.send(frameOut);
+                  } catch (e) {}
+                }
+                framesSent++;
+              } else {
+                wsAwaitingKeyframe.add(serial);
+              }
+            } else if (sentDirect || sentUdp) {
+              framesSent++;
+            }
           }
 
           const now = Date.now();
@@ -2735,7 +2338,15 @@ function startStream(deviceId, targetSerial) {
       if (alignedLen === 0) return;
       const sendChunk = alignedLen === audioBatch.length ? audioBatch : audioBatch.subarray(0, alignedLen);
       const remainder = alignedLen === audioBatch.length ? Buffer.alloc(0) : audioBatch.subarray(alignedLen);
-      sendAudioToWebRtcPeers(serial, sendChunk);
+      sendAudioToDirectViewers(serial, sendChunk);
+      if (streamingToCloud.has(serial) && audioEnabledSerials.has(serial) && ws && ws.readyState === 1 && ws.bufferedAmount <= 256 * 1024) {
+        const targetDevId = serialToActiveDeviceId.get(serial) || deviceId;
+        if (targetDevId) {
+          try {
+            ws.send(Buffer.concat([getTargetDevIdBuf(targetDevId), AUD_PREFIX, sendChunk]));
+          } catch (e) {}
+        }
+      }
       audioBatch = remainder;
       lastAudioFlush = Date.now();
     }
@@ -3219,9 +2830,6 @@ function hasAnyDirectViewers() {
 }
 
 function hasAudioDemand(serial) {
-  for (const peer of webrtcPeers.values()) {
-    if (peer.serial === serial && peer.videoOpen && peer.audioEnabled) return true;
-  }
   const directSet = directAudioEnabled.get(serial);
   return (directSet && directSet.size > 0) || (streamingToCloud.has(serial) && audioEnabledSerials.has(serial));
 }

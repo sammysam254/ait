@@ -93,14 +93,16 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
     } catch (e) {}
   }
 
-  // Signaling WebSocket (strictly separated from media transport — media travels over Direct P2P WebRTC UDP only, zero TURN)
-  const signalingHost = process.env.SIGNALING_WS_HOST || 'api.vertext.online';
-  const signalingWsUrl = `wss://${signalingHost}/ws?token=${encodeURIComponent(streamToken)}&deviceId=${realDeviceId}`;
-  const stunOnlyIceServers = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ];
+  // Strict Host-Direct Streaming: NEVER route video/audio streams through Contabo Cloud WS
+  const directHost = !!(agent && isDirectStreamFresh(agent));
+  const streamWsUrl = directHost
+    ? createDirectStreamUrl(
+        agent!,
+        realDeviceId,
+        activeDevice.adb_serial,
+        result.permissions?.can_control ?? true
+      )
+    : null;
 
   // SECURITY: Sanitize device response to hide control activities
   const sanitized = SecurityService.sanitizeDeviceResponse(activeDevice, result.permissions);
@@ -108,17 +110,15 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
   return res.json({
     ...sanitized,
     streamToken,
-    streamWsUrl: signalingWsUrl,
-    signalingWsUrl,
+    streamWsUrl,
     fallbackStreamWsUrl: null,
-    directHost: true,
-    directWebRtcOnly: true,
-    iceServers: stunOnlyIceServers,
+    directHost,
+    directHostPending: !directHost,
     agent: agent ? {
       computerName: agent.computer_name,
       osVersion: agent.os_version,
       status: agent.status,
-      directHost: true,
+      directHost,
     } : null,
   });
 });
