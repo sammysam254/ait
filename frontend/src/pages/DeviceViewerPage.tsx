@@ -237,15 +237,66 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   const [canControl, setCanControl] = useState(true);
   const [status, setStatus] = useState<'connecting' | 'connected' | 'offline' | 'error' | 'subscription-expired'>('connecting');
   const [errorMessage, setErrorMessage] = useState('');
-  const [fps, setFps] = useState(60);
-  const [latency, setLatency] = useState(24);
+  const [fps, setFps] = useState(0);
+  const [latency, setLatency] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('medium');
+  const [profile, setProfile] = useState<'low_latency' | 'balanced' | 'high_quality'>(() => {
+    try {
+      const saved = localStorage.getItem('vtx_perf_profile');
+      if (saved === 'low_latency' || saved === 'balanced' || saved === 'high_quality') return saved;
+    } catch { }
+    return 'balanced';
+  });
+  const [customMaxSize, setCustomMaxSize] = useState<number | null>(null);
+  const [customMaxFps, setCustomMaxFps] = useState<number | null>(null);
+  const [showStatsHud, setShowStatsHud] = useState(true);
+  const [streamStats, setStreamStats] = useState<{
+    e2eMs: number | null;
+    rttMs: number | null;
+    fps: number;
+    bitrateKbps: number;
+    resolution: string;
+    packetLossPct: number;
+    jitterMs: number;
+    connectionStatus: string;
+    iceState: string;
+    iceCandidateType: string;
+    hostCpuPct: number | null;
+    hostRamPct: number | null;
+    hostGpuPct: number | null;
+    hostGpuName: string;
+    hostNetTxKbps: number | null;
+    abrTier: number;
+  }>({
+    e2eMs: null,
+    rttMs: null,
+    fps: 0,
+    bitrateKbps: 0,
+    resolution: '—',
+    packetLossPct: 0,
+    jitterMs: 0,
+    connectionStatus: 'connecting',
+    iceState: 'new',
+    iceCandidateType: 'gathering...',
+    hostCpuPct: null,
+    hostRamPct: null,
+    hostGpuPct: null,
+    hostGpuName: 'Hardware GPU',
+    hostNetTxKbps: null,
+    abrTier: 0,
+  });
+  const clockOffsetMsRef = useRef<number>(0);
+  const hasClockSyncRef = useRef<boolean>(false);
+  const lastCaptureTsRef = useRef<number>(0);
+  const rtcStatsTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const rtcConnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rtcReconnectAttemptsRef = useRef<number>(0);
+  const rtcWasConnectedOnceRef = useRef<boolean>(false);
   const [isMuted, setIsMuted] = useState(false);
   const isMutedRef = useRef(false);
   isMutedRef.current = isMuted;
   const userMutedManuallyRef = useRef(false);
-  const [transportMode, setTransportMode] = useState<'direct' | 'udp' | 'ws'>('ws');
+  const [transportMode, setTransportMode] = useState<'direct' | 'udp' | 'ws'>('udp');
   const fallbackStreamWsUrlRef = useRef<string | null>(null);
   const activeStreamUrlRef = useRef<string>('');
   const [streamDimensions, setStreamDimensions] = useState<{ width: number; height: number } | null>(null);
@@ -547,11 +598,26 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
   }, []);
 
-  const handleQualityChange = (q: 'high' | 'medium' | 'low') => {
-    setQuality(q);
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      const currentDeviceId = activeDeviceIdRef.current || id;
-      try { wsRef.current.send(JSON.stringify({ type: 'set-quality', deviceId: currentDeviceId, quality: q })); } catch (e) { }
+  const sendStreamConfig = (
+    nextProfile: 'low_latency' | 'balanced' | 'high_quality',
+    nextMaxSize: number | null = customMaxSize,
+    nextMaxFps: number | null = customMaxFps
+  ) => {
+    setProfile(nextProfile);
+    setCustomMaxSize(nextMaxSize);
+    setCustomMaxFps(nextMaxFps);
+    try { localStorage.setItem('vtx_perf_profile', nextProfile); } catch { }
+    const payload = JSON.stringify({
+      type: 'set-stream-config',
+      deviceId: activeDeviceIdRef.current || id,
+      profile: nextProfile,
+      maxSize: nextMaxSize || undefined,
+      maxFps: nextMaxFps || undefined,
+    });
+    if (rtcCtrlDcRef.current && rtcCtrlDcRef.current.readyState === 'open') {
+      try { rtcCtrlDcRef.current.send(payload); } catch (e) { }
+    } else if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try { wsRef.current.send(payload); } catch (e) { }
     }
   };
 
@@ -865,8 +931,16 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       clearInterval(rtcPingTimerRef.current);
       rtcPingTimerRef.current = null;
     }
+    if (rtcStatsTimerRef.current) {
+      clearInterval(rtcStatsTimerRef.current);
+      rtcStatsTimerRef.current = null;
+    }
+    if (rtcConnectTimeoutRef.current) {
+      clearTimeout(rtcConnectTimeoutRef.current);
+      rtcConnectTimeoutRef.current = null;
+    }
     webrtcActiveRef.current = false;
-    setTransportMode('ws');
+    setTransportMode('udp');
     if (rtcVideoDcRef.current) {
       try { rtcVideoDcRef.current.close(); } catch (e) { }
       rtcVideoDcRef.current = null;
@@ -940,33 +1014,8 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     wsRef.current = ws;
     ws.binaryType = 'arraybuffer';
 
-    // Dedicated Control-Only WebSocket (0 video bytes on this TCP socket so video keyframes NEVER block touches!)
-    // Includes automatic reconnect so DUAL WS stays permanently active across long sessions without silently falling back to the video pipe.
+    // Signaling WebSocket is strictly separated from media/control transport (media & controls travel over Direct WebRTC UDP DataChannels only)
     let ctrlReconnectTimer: any = null;
-    const openCtrlWs = () => {
-      if (!isMountedRef.current || wsRef.current !== ws) return;
-      try {
-        const ctrlUrl = `${wsUrl}${wsUrl.includes('?') ? '&' : '?'}channel=ctrl`;
-        const ctrlWs = new WebSocket(ctrlUrl);
-        ctrlWs.binaryType = 'arraybuffer';
-        ctrlWsRef.current = ctrlWs;
-        ctrlWs.onmessage = (ev) => {
-          if (typeof ev.data === 'string' && ev.data.includes('"pong"') && pingSentAt > 0 && !webrtcActiveRef.current) {
-            const rtt = Math.max(1, Math.round(performance.now() - pingSentAt));
-            if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
-          }
-        };
-        ctrlWs.onerror = () => { };
-        ctrlWs.onclose = () => {
-          if (ctrlWsRef.current === ctrlWs) ctrlWsRef.current = null;
-          if (isMountedRef.current && wsRef.current === ws && ws.readyState === WebSocket.OPEN) {
-            if (ctrlReconnectTimer) clearTimeout(ctrlReconnectTimer);
-            ctrlReconnectTimer = setTimeout(openCtrlWs, 1200);
-          }
-        };
-      } catch (e) { }
-    };
-    openCtrlWs();
 
     let pingTimer: any = null;
     let streamPoller: any = null;
@@ -1184,21 +1233,29 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     };
 
     const startWebRtcPeer = async () => {
-      if (typeof RTCPeerConnection === 'undefined') return;
+      if (typeof RTCPeerConnection === 'undefined') {
+        setStatus('error');
+        setErrorMessage('This browser does not support Direct WebRTC (RTCPeerConnection).');
+        return;
+      }
       destroyWebRtc();
+      setStatus('connecting');
+      setStreamStats((prev) => ({
+        ...prev,
+        connectionStatus: 'connecting',
+        iceState: 'gathering',
+        iceCandidateType: 'gathering (STUN)...',
+      }));
+
       try {
+        // STRICT DIRECT P2P WEBRTC: STUN ONLY — ZERO TURN SERVERS, ZERO RELAY FALLBACK
         const pc = new RTCPeerConnection({
           iceServers: [
             { urls: 'stun:stun.l.google.com:19302' },
             { urls: 'stun:stun1.l.google.com:19302' },
             { urls: 'stun:stun.cloudflare.com:3478' },
-            { urls: 'stun:77.216.178.102:3478' },
-            {
-              urls: ['turn:77.216.178.102:3478?transport=udp', 'turn:77.216.178.102:3478?transport=tcp'],
-              username: 'vtxturn',
-              credential: 'VtxTurn94xK2pQ7mR5wL8',
-            },
           ],
+          iceTransportPolicy: 'all',
         });
         rtcPcRef.current = pc;
 
@@ -1206,58 +1263,175 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         ctrlDc.binaryType = 'arraybuffer';
         rtcCtrlDcRef.current = ctrlDc;
 
-        const videoDc = pc.createDataChannel('video', { ordered: true, maxPacketLifeTime: 180 });
+        const videoDc = pc.createDataChannel('video', { ordered: true, maxPacketLifeTime: 160 });
         videoDc.binaryType = 'arraybuffer';
         rtcVideoDcRef.current = videoDc;
 
-        const PING_BYTES = new Uint8Array([0x50, 0x49, 0x4e, 0x47]); // 'PING'
         let pendingSeq = -1;
         let pendingTotal = 0;
         let pendingChunks: Uint8Array[] = [];
         let pendingReceived = 0;
+        let pendingCaptureTs = 0;
         let lastCompletedSeq = -1;
 
-        const notifyFallbackToWs = () => {
-          if (webrtcActiveRef.current) {
-            webrtcActiveRef.current = false;
-            setTransportMode('ws');
-            if (ws.readyState === WebSocket.OPEN) {
-              const reqId = activeDeviceIdRef.current || id;
-              try {
-                ws.send(JSON.stringify({ type: 'webrtc-state', deviceId: reqId, active: false }));
-                ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId }));
-              } catch (e) { }
-            }
+        // Real-time rolling telemetry accumulators (measured directly from UDP P2P frames)
+        let bytesWindow = 0;
+        let framesWindow = 0;
+        let statsWindowStart = performance.now();
+        let expectedPackets = 0;
+        let lostPackets = 0;
+        let prevTransit = 0;
+        let jitterEmaMs = 0;
+        let measuredRttMs: number | null = null;
+        let measuredE2eMs: number | null = null;
+        let gatheredLocalTypes = new Set<string>();
+        let abrTickCount = 0;
+
+        const reportDirectConnectionFailed = (reason: string) => {
+          destroyWebRtc();
+          const iceTypesStr = gatheredLocalTypes.size > 0 ? Array.from(gatheredLocalTypes).join(', ') : 'none';
+          // Auto-retry up to 3 times if this was a temporary drop after an already-established P2P session
+          if (rtcWasConnectedOnceRef.current && rtcReconnectAttemptsRef.current < 3 && isMountedRef.current) {
+            rtcReconnectAttemptsRef.current++;
+            setStatus('connecting');
+            setStreamStats((prev) => ({
+              ...prev,
+              connectionStatus: `reconnecting (${rtcReconnectAttemptsRef.current}/3)`,
+              iceState: 'reconnecting',
+            }));
+            if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = setTimeout(() => {
+              reconnectTimerRef.current = null;
+              if (isMountedRef.current && ws.readyState === WebSocket.OPEN) {
+                startWebRtcPeer();
+              }
+            }, 1500 * rtcReconnectAttemptsRef.current);
+            return;
+          }
+          setStatus('error');
+          setStreamStats((prev) => ({
+            ...prev,
+            connectionStatus: 'failed',
+            iceState: pc.iceConnectionState || 'failed',
+          }));
+          setErrorMessage(
+            `DIRECT WEBRTC CONNECTION FAILED\n\n${reason}\n\n` +
+            `ICE State: ${pc.iceConnectionState || 'failed'} | Local Candidates: ${iceTypesStr}\n` +
+            `TURN relay fallback is disabled by policy. Ensure UDP traffic is allowed through NAT/Firewall on both host and browser networks.`
+          );
+        };
+
+        // Honest 12s direct P2P connect timeout — never pretend to be connected or silently relay!
+        rtcConnectTimeoutRef.current = setTimeout(() => {
+          if (!webrtcActiveRef.current && isMountedRef.current && rtcPcRef.current === pc) {
+            reportDirectConnectionFailed(
+              'Direct peer-to-peer WebRTC (UDP) could not be established within 12 seconds due to NAT or firewall restrictions.'
+            );
+          }
+        }, 12000);
+
+        videoDc.onopen = () => {
+          if (rtcConnectTimeoutRef.current) {
+            clearTimeout(rtcConnectTimeoutRef.current);
+            rtcConnectTimeoutRef.current = null;
+          }
+          webrtcActiveRef.current = true;
+          rtcWasConnectedOnceRef.current = true;
+          rtcReconnectAttemptsRef.current = 0;
+          setTransportMode('udp');
+          setStatus('connected');
+          setStreamStats((prev) => ({
+            ...prev,
+            connectionStatus: 'connected',
+            iceState: pc.iceConnectionState || 'connected',
+          }));
+          // Apply selected profile & audio immediately over direct ctrl DataChannel
+          if (ctrlDc.readyState === 'open') {
+            try {
+              ctrlDc.send(JSON.stringify({
+                type: 'set-stream-config',
+                deviceId: activeDeviceIdRef.current || id,
+                profile,
+                maxSize: customMaxSize || undefined,
+                maxFps: customMaxFps || undefined,
+              }));
+              if (!userMutedManuallyRef.current && !isMutedRef.current) {
+                startAudio();
+                ctrlDc.send(JSON.stringify({ type: 'set-audio', deviceId: activeDeviceIdRef.current || id, enabled: true }));
+              }
+            } catch (e) { }
           }
         };
 
-        videoDc.onopen = () => {
-          webrtcActiveRef.current = true;
-          setTransportMode('udp');
-          if (ws.readyState === WebSocket.OPEN) {
-            const reqId = activeDeviceIdRef.current || id;
-            try { ws.send(JSON.stringify({ type: 'webrtc-state', deviceId: reqId, active: true })); } catch (e) { }
+        videoDc.onclose = () => {
+          if (webrtcActiveRef.current && isMountedRef.current && rtcPcRef.current === pc) {
+            reportDirectConnectionFailed('Direct WebRTC video DataChannel closed unexpectedly.');
           }
         };
-        videoDc.onclose = notifyFallbackToWs;
-        videoDc.onerror = notifyFallbackToWs;
+        videoDc.onerror = () => {
+          if (webrtcActiveRef.current && isMountedRef.current && rtcPcRef.current === pc) {
+            reportDirectConnectionFailed('Direct WebRTC video DataChannel encountered a transport error.');
+          }
+        };
 
         videoDc.onmessage = (ev) => {
           if (!(ev.data instanceof ArrayBuffer)) return;
           const pkt = new Uint8Array(ev.data);
-          if (pkt.length <= 6 || pkt[0] !== 0x56 || pkt[1] !== 0x46) return; // 'VF'
+          bytesWindow += pkt.byteLength;
+
+          // Live stereo PCM audio over direct P2P WebRTC ('AUD:')
+          if (pkt.length > 4 && pkt[0] === 0x41 && pkt[1] === 0x55 && pkt[2] === 0x44 && pkt[3] === 0x3a) {
+            if (!isMutedRef.current) {
+              playPcmAudio(pkt.subarray(4));
+            }
+            return;
+          }
+
+          // 14-byte header ('VF' + totalChunks + chunkIdx + seq(2) + captureTsMs(8))
+          if (pkt.length <= 14 || pkt[0] !== 0x56 || pkt[1] !== 0x46) return;
           const totalChunks = pkt[2];
           const chunkIdx = pkt[3];
           const seq = (pkt[4] << 8) | pkt[5];
-          const payload = pkt.subarray(6);
+          const view = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
+          const captureTsMs = view.getFloat64(6, false);
+          const payload = pkt.subarray(14);
+
+          const onCompleteFrame = (frameBytes: Uint8Array, frameSeq: number, capTs: number) => {
+            if (lastCompletedSeq !== -1) {
+              const seqDiff = (frameSeq - lastCompletedSeq) & 0xffff;
+              if (seqDiff > 1 && seqDiff < 500) {
+                lostPackets += seqDiff - 1;
+                webCodecsHasKeyRef.current = false;
+              }
+              expectedPackets += Math.max(1, Math.min(500, seqDiff));
+            } else {
+              expectedPackets += 1;
+            }
+            lastCompletedSeq = frameSeq;
+            framesWindow++;
+
+            // RFC 3550 interarrival jitter measurement
+            const nowMs = Date.now();
+            if (capTs > 0) {
+              lastCaptureTsRef.current = capTs;
+              const transit = nowMs - capTs;
+              if (prevTransit !== 0) {
+                const d = Math.abs(transit - prevTransit);
+                jitterEmaMs += (d - jitterEmaMs) / 16;
+              }
+              prevTransit = transit;
+              if (hasClockSyncRef.current) {
+                const rawE2e = Math.round((nowMs + clockOffsetMsRef.current) - capTs);
+                const floorMs = measuredRttMs ? Math.max(1, Math.round(measuredRttMs / 2)) : 1;
+                measuredE2eMs = Math.max(floorMs, Math.min(2000, rawE2e));
+              }
+            }
+
+            decodeH264Payload(frameBytes);
+          };
 
           if (totalChunks === 1 && chunkIdx === 0) {
-            if (lastCompletedSeq !== -1 && ((lastCompletedSeq + 1) & 0xffff) !== seq) {
-              // Wait cleanly for natural 1s IDR instead of triggering RESET_VIDEO MediaCodec stall
-              webCodecsHasKeyRef.current = false;
-            }
-            lastCompletedSeq = seq;
-            decodeH264Payload(payload);
+            onCompleteFrame(payload, seq, captureTsMs);
             return;
           }
 
@@ -1266,6 +1440,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             pendingTotal = totalChunks;
             pendingChunks = new Array(totalChunks);
             pendingReceived = 0;
+            pendingCaptureTs = captureTsMs;
           }
           if (chunkIdx < pendingTotal && !pendingChunks[chunkIdx]) {
             pendingChunks[chunkIdx] = payload.slice();
@@ -1280,22 +1455,26 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
                 off += pendingChunks[i].length;
               }
               pendingSeq = -1;
-              lastCompletedSeq = seq;
-              decodeH264Payload(full);
+              onCompleteFrame(full, seq, pendingCaptureTs);
             }
           }
         };
 
+        // NTP-style 10-byte clock-sync ping ('PG' + float64 t0) over direct ctrl DataChannel
+        const sendClockSyncPing = () => {
+          if (ctrlDc.readyState !== 'open') return;
+          const pingBuf = new ArrayBuffer(10);
+          const v = new DataView(pingBuf);
+          v.setUint8(0, 0x50); // 'P'
+          v.setUint8(1, 0x47); // 'G'
+          v.setFloat64(2, Date.now(), false);
+          try { ctrlDc.send(pingBuf); } catch (e) { }
+        };
+
         ctrlDc.onopen = () => {
           if (rtcPingTimerRef.current) clearInterval(rtcPingTimerRef.current);
-          rtcPingSentAtRef.current = performance.now();
-          try { ctrlDc.send(PING_BYTES); } catch (e) { }
-          rtcPingTimerRef.current = setInterval(() => {
-            if (ctrlDc.readyState === 'open') {
-              rtcPingSentAtRef.current = performance.now();
-              try { ctrlDc.send(PING_BYTES); } catch (e) { }
-            }
-          }, 3000);
+          sendClockSyncPing();
+          rtcPingTimerRef.current = setInterval(sendClockSyncPing, 2000);
         };
         ctrlDc.onclose = () => {
           if (rtcPingTimerRef.current) {
@@ -1306,30 +1485,158 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         ctrlDc.onmessage = (ev) => {
           if (ev.data instanceof ArrayBuffer) {
             const b = new Uint8Array(ev.data);
-            if (b.length === 4 && b[0] === 0x50 && b[1] === 0x4f && b[2] === 0x4e && b[3] === 0x47 && rtcPingSentAtRef.current > 0) {
-              const rtt = Math.max(1, Math.round(performance.now() - rtcPingSentAtRef.current));
+            // 18-byte NTP-style pong ('PO' + clientTs(8) + agentTs(8))
+            if (b.length === 18 && b[0] === 0x50 && b[1] === 0x4f) {
+              const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+              const t0 = v.getFloat64(2, false);
+              const tAgent = v.getFloat64(10, false);
+              const t1 = Date.now();
+              const rtt = Math.max(1, Math.round(t1 - t0));
+              measuredRttMs = rtt;
+              const sampleOffset = tAgent - (t0 + rtt / 2);
+              clockOffsetMsRef.current = hasClockSyncRef.current
+                ? clockOffsetMsRef.current * 0.75 + sampleOffset * 0.25
+                : sampleOffset;
+              hasClockSyncRef.current = true;
               if (latencyTextRef.current) latencyTextRef.current.textContent = `${rtt}ms`;
+              setLatency(rtt);
+              return;
             }
+          } else if (typeof ev.data === 'string') {
+            try {
+              const msg = JSON.parse(ev.data);
+              if (msg.type === 'device-dimensions' && msg.width && msg.height) {
+                activeStreamDimsRef.current = { width: msg.width, height: msg.height };
+                setStreamDimensions({ width: msg.width, height: msg.height });
+              } else if (msg.type === 'host-telemetry') {
+                setStreamStats((prev) => ({
+                  ...prev,
+                  hostCpuPct: typeof msg.cpuPct === 'number' ? msg.cpuPct : prev.hostCpuPct,
+                  hostRamPct: typeof msg.ramPct === 'number' ? msg.ramPct : prev.hostRamPct,
+                  hostGpuPct: typeof msg.gpuPct === 'number' ? msg.gpuPct : prev.hostGpuPct,
+                  hostGpuName: msg.gpuName || prev.hostGpuName,
+                  hostNetTxKbps: typeof msg.netTxKbps === 'number' ? msg.netTxKbps : prev.hostNetTxKbps,
+                  abrTier: typeof msg.abrTier === 'number' ? msg.abrTier : prev.abrTier,
+                }));
+              }
+            } catch (e) { }
           }
         };
 
+        // 1-second real-time WebRTC stats & ABR feedback loop
+        rtcStatsTimerRef.current = setInterval(async () => {
+          if (rtcPcRef.current !== pc) return;
+          const nowPerf = performance.now();
+          const dtSec = Math.max(0.25, (nowPerf - statsWindowStart) / 1000);
+          const curFps = Math.round(framesWindow / dtSec);
+          const curBitrateKbps = Math.round((bytesWindow * 8) / (dtSec * 1000));
+          const curLossPct = expectedPackets > 0 ? Math.round((lostPackets / expectedPackets) * 1000) / 10 : 0;
+          const curJitterMs = Math.round(jitterEmaMs * 10) / 10;
+
+          bytesWindow = 0;
+          framesWindow = 0;
+          expectedPackets = 0;
+          lostPackets = 0;
+          statsWindowStart = nowPerf;
+
+          let iceCandidateLabel = 'direct';
+          let statsRttMs = measuredRttMs;
+          try {
+            const report = await pc.getStats();
+            const locals = new Map<string, any>();
+            const remotes = new Map<string, any>();
+            let selectedPair: any = null;
+            report.forEach((stat: any) => {
+              if (stat.type === 'local-candidate') locals.set(stat.id, stat);
+              else if (stat.type === 'remote-candidate') remotes.set(stat.id, stat);
+              else if (stat.type === 'candidate-pair' && (stat.nominated || stat.state === 'succeeded')) {
+                if (!selectedPair || stat.nominated) selectedPair = stat;
+              }
+            });
+            if (selectedPair) {
+              if (typeof selectedPair.currentRoundTripTime === 'number') {
+                statsRttMs = Math.max(1, Math.round(selectedPair.currentRoundTripTime * 1000));
+              }
+              const loc = locals.get(selectedPair.localCandidateId);
+              const rem = remotes.get(selectedPair.remoteCandidateId);
+              const lType = loc?.candidateType || 'host';
+              const rType = rem?.candidateType || 'host';
+              const proto = (loc?.protocol || 'udp').toUpperCase();
+              iceCandidateLabel = `${lType}↔${rType} (${proto})`;
+            }
+          } catch (e) { }
+
+          const dims = activeStreamDimsRef.current;
+          const resStr = dims ? `${dims.width}×${dims.height}` : '—';
+          if (fpsTextRef.current) fpsTextRef.current.textContent = `${curFps} FPS`;
+          if (statsRttMs !== null && latencyTextRef.current) {
+            latencyTextRef.current.textContent = `${statsRttMs}ms`;
+          }
+          setFps(curFps);
+          setStreamStats((prev) => ({
+            ...prev,
+            e2eMs: measuredE2eMs,
+            rttMs: statsRttMs,
+            fps: curFps,
+            bitrateKbps: curBitrateKbps,
+            resolution: resStr,
+            packetLossPct: curLossPct,
+            jitterMs: curJitterMs,
+            connectionStatus: webrtcActiveRef.current ? 'connected' : (pc.connectionState || 'connecting'),
+            iceState: pc.iceConnectionState || prev.iceState,
+            iceCandidateType: iceCandidateLabel,
+          }));
+
+          // Send ABR feedback to Host Agent every 2 seconds
+          abrTickCount++;
+          if (abrTickCount % 2 === 0 && ctrlDc.readyState === 'open') {
+            try {
+              ctrlDc.send(JSON.stringify({
+                type: 'abr-feedback',
+                rttMs: statsRttMs || 0,
+                lossPct: curLossPct,
+                jitterMs: curJitterMs,
+                fps: curFps,
+              }));
+            } catch (e) { }
+          }
+        }, 1000);
+
         pc.onicecandidate = (ev) => {
-          if (ev.candidate && ev.candidate.candidate && ws.readyState === WebSocket.OPEN) {
+          const cand = ev.candidate?.candidate;
+          if (!cand) return;
+          // STRICT NO-TURN POLICY: reject any relay candidate
+          if (/\btyp\s+relay\b/i.test(cand)) return;
+          const typMatch = cand.match(/\btyp\s+(\w+)/i);
+          if (typMatch) gatheredLocalTypes.add(typMatch[1]);
+          if (ws.readyState === WebSocket.OPEN) {
             const reqId = activeDeviceIdRef.current || id;
             try {
               ws.send(JSON.stringify({
                 type: 'ice-candidate',
                 deviceId: reqId,
-                candidate: ev.candidate.candidate,
-                sdpMid: ev.candidate.sdpMid || '0',
+                candidate: cand,
+                sdpMid: ev.candidate?.sdpMid || '0',
               }));
             } catch (e) { }
           }
         };
 
+        pc.oniceconnectionstatechange = () => {
+          const st = pc.iceConnectionState;
+          setStreamStats((prev) => ({ ...prev, iceState: st }));
+          if (st === 'failed' || (st === 'disconnected' && webrtcActiveRef.current)) {
+            reportDirectConnectionFailed(
+              `Direct ICE connection ${st}. NAT or firewall may be blocking peer-to-peer UDP.`
+            );
+          }
+        };
+
         pc.onconnectionstatechange = () => {
-          if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected' || pc.connectionState === 'closed') {
-            notifyFallbackToWs();
+          if (pc.connectionState === 'failed') {
+            reportDirectConnectionFailed(
+              'Direct peer-to-peer WebRTC connection failed due to NAT or firewall restrictions.'
+            );
           }
         };
 
@@ -1339,74 +1646,44 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           const reqId = activeDeviceIdRef.current || id;
           ws.send(JSON.stringify({ type: 'webrtc-offer', deviceId: reqId, sdp: offer.sdp }));
         }
-      } catch (err) {
-        console.warn('[WebRTC] Init skipped, staying on WebSocket:', err);
+      } catch (err: any) {
         destroyWebRtc();
+        setStatus('error');
+        setErrorMessage(
+          `DIRECT WEBRTC CONNECTION FAILED\n\n${err?.message || 'Failed to initialize direct WebRTC peer connection.'}\n\nTURN relay fallback is disabled by policy.`
+        );
       }
     };
 
     ws.onopen = () => {
       wsOpened = true;
       if (directConnectTimer) { clearTimeout(directConnectTimer); directConnectTimer = null; }
-      setStatus('connected');
-      setTransportMode(isDirectTunnel ? 'direct' : 'ws');
-      // Actively request streaming frame feed from the agent
-      const reqId = activeDeviceIdRef.current || id;
-      ws.send(JSON.stringify({ type: 'request-stream', deviceId: reqId }));
-      if (!userMutedManuallyRef.current && !isMutedRef.current) {
-        startAudio();
-        try { ws.send(JSON.stringify({ type: 'set-audio', deviceId: reqId, enabled: true })); } catch (e) { }
-      }
-      // Only negotiate WebRTC on legacy Cloud WS relay (Direct Host Tunnel is already zero-hop direct!)
-      if (!isDirectTunnel) {
-        startWebRtcPeer();
-        setTimeout(() => {
-          if (isMountedRef.current && ws.readyState === WebSocket.OPEN && !webrtcActiveRef.current) {
-            startWebRtcPeer();
-          }
-        }, 10000);
-      }
+      // Signaling channel is open — do NOT mark stream connected yet!
+      // Start Direct P2P WebRTC ICE negotiation immediately (media never travels on signaling WS).
+      setStatus('connecting');
+      setTransportMode('udp');
+      startWebRtcPeer();
 
-      if (pingTimer) clearInterval(pingTimer);
-      const sendWsPing = () => {
-        if (webrtcActiveRef.current) return;
-        const target = (ctrlWsRef.current && ctrlWsRef.current.readyState === WebSocket.OPEN) ? ctrlWsRef.current : ws;
-        if (target && target.readyState === WebSocket.OPEN) {
-          pingSentAt = performance.now();
-          try { target.send(JSON.stringify({ type: 'ping' })); } catch (e) { }
-        }
-      };
-      sendWsPing();
-      pingTimer = setInterval(sendWsPing, 4000);
-
-      // Active watchdog: keep requesting keyframe every 1.5s until an actual frame is painted (fixes 60 FPS black screen!)
       if (streamPoller) clearInterval(streamPoller);
       streamPoller = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
+        if (webrtcActiveRef.current && rtcCtrlDcRef.current && rtcCtrlDcRef.current.readyState === 'open') {
           const now = performance.now();
-          // Automatic black-screen recovery: ONLY escalate after WebCodecs has actually been fed an IDR keyframe
-          // and still failed to paint a single frame for 2.5s (never kill WebCodecs while merely waiting for first IDR!)
           if (firstIdrDecodedAt > 0 && !hasPaintedFrameRef.current && webCodecsSupportedRef.current) {
             const stalledDuration = now - firstIdrDecodedAt;
             if (stalledDuration >= 2500 && !webCodecsSwFallbackRef.current && !webCodecsFailedRef.current) {
-              console.warn('[WebCodecs] IDR decoded but canvas still black after 2.5s — retrying software WebCodecs');
               webCodecsSwFallbackRef.current = true;
               firstIdrDecodedAt = 0;
               destroyWebCodecs(true);
             } else if (stalledDuration >= 2500 && webCodecsSwFallbackRef.current && !webCodecsFailedRef.current) {
-              console.warn('[WebCodecs] Software WebCodecs still black after 2.5s — falling back to JMuxer MSE');
               destroyWebCodecs();
               webCodecsFailedRef.current = true;
               jmuxerHasKey = false;
               initJMuxerFallback();
             }
           }
-          if (!hasPaintedFrameRef.current || !hasReceivedVideo || now - lastFrameTimeRef.current > 8000) {
-            if (videoRef.current && videoRef.current.paused) {
-              videoRef.current.play().catch(() => { });
-            }
+          if (!hasPaintedFrameRef.current || !hasReceivedVideo || now - lastFrameTimeRef.current > 6000) {
             const reqId = activeDeviceIdRef.current || id;
-            try { ws.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId })); } catch (e) { }
+            try { rtcCtrlDcRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId })); } catch (e) { }
           }
         }
       }, 1500);
@@ -1435,7 +1712,14 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
               console.warn('[WebRTC] setRemoteDescription warning:', e);
             });
             return;
+          } else if (msg.type === 'webrtc-error') {
+            destroyWebRtc();
+            setStatus('error');
+            setErrorMessage(msg.error || 'Direct WebRTC connection could not be initialized on the Host PC.');
+            return;
           } else if (msg.type === 'ice-candidate' && msg.candidate && rtcPcRef.current) {
+            // STRICT NO-TURN POLICY: ignore any relay candidate
+            if (/\btyp\s+relay\b/i.test(String(msg.candidate))) return;
             const candObj = { candidate: msg.candidate, sdpMid: msg.sdpMid || '0' };
             if (!rtcPcRef.current.remoteDescription) {
               if (!Array.isArray((rtcPcRef.current as any)._pendingCandidates)) {
@@ -1458,21 +1742,9 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             }
             return;
           } else if (msg.type === 'connection-established') {
-            setStatus('connected');
+            // Signaling session established — keep status 'connecting' until Direct P2P WebRTC videoDc actually opens!
             if (msg.canControl !== undefined) setCanControl(msg.canControl);
-            // Only request a fallback keyframe if no live video frame arrives within 500ms
-            setTimeout(() => {
-              if (
-                wsRef.current &&
-                wsRef.current.readyState === WebSocket.OPEN &&
-                performance.now() - lastFrameTimeRef.current > 450
-              ) {
-                const reqId = activeDeviceIdRef.current || id;
-                try {
-                  wsRef.current.send(JSON.stringify({ type: 'request-keyframe', deviceId: reqId }));
-                } catch (e) {}
-              }
-            }, 500);
+            return;
           } else if (msg.type === 'device-dimensions' || msg.type === 'resolution-change') {
             if (msg.width && msg.height) {
               const cur = activeStreamDimsRef.current;
@@ -2365,27 +2637,41 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         </div>
 
         {/* Status Indicators & Action Buttons */}
-        <div className="flex items-center gap-1.5 md:gap-3 text-xs">
-          <div className="flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-lg bg-gray-800/80 border border-gray-700/60 text-gray-300 text-[10px] md:text-xs">
-            <Radio className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+        <div className="flex items-center gap-1.5 md:gap-2.5 text-xs flex-wrap">
+          <button
+            onClick={() => setShowStatsHud((prev) => !prev)}
+            className="flex items-center gap-1 md:gap-1.5 px-2 md:px-2.5 py-1 rounded-lg bg-gray-800/80 hover:bg-gray-800 border border-gray-700/60 text-gray-300 text-[10px] md:text-xs transition"
+            title="Toggle Real-Time WebRTC Performance Stats"
+          >
+            <Radio className={`h-3.5 w-3.5 ${status === 'connected' ? 'text-emerald-400 animate-pulse' : 'text-amber-400'}`} />
             <span ref={fpsTextRef}>{fps} FPS</span>
             <span className="text-gray-500">|</span>
-            <span ref={latencyTextRef}>{latency}ms</span>
+            <span ref={latencyTextRef}>{streamStats.rttMs !== null ? `${streamStats.rttMs}ms` : '—'}</span>
+            {streamStats.e2eMs !== null && (
+              <>
+                <span className="text-gray-500 hidden sm:inline">|</span>
+                <span className="text-cyan-300 hidden sm:inline">E2E {streamStats.e2eMs}ms</span>
+              </>
+            )}
             <span className="text-gray-500">|</span>
-            <span className="text-emerald-400 font-bold">
-              HOST DIRECT
+            <span className={status === 'connected' ? 'text-emerald-400 font-bold' : 'text-amber-400 font-semibold'}>
+              {status === 'connected' ? `P2P UDP · ${streamStats.iceCandidateType}` : 'DIRECT ICE...'}
             </span>
-          </div>
+          </button>
 
+          {/* Configurable Performance Profiles: Low Latency / Balanced / High Quality */}
           <div className="hidden md:flex items-center gap-1 bg-gray-800/80 border border-gray-700/60 rounded-lg p-0.5 text-xs">
-            {(['high', 'medium', 'low'] as const).map((q) => (
+            {([
+              { id: 'low_latency', label: 'Low Latency' },
+              { id: 'balanced', label: 'Balanced' },
+              { id: 'high_quality', label: 'High Quality' },
+            ] as const).map((p) => (
               <button
-                key={q}
-                onClick={() => handleQualityChange(q)}
-                className={`px-2 py-0.5 rounded uppercase text-[10px] font-semibold transition ${quality === q ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-gray-200'
-                  }`}
+                key={p.id}
+                onClick={() => sendStreamConfig(p.id, null, null)}
+                className={`px-2 py-0.5 rounded text-[10px] font-semibold transition ${profile === p.id ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-gray-200'}`}
               >
-                {q}
+                {p.label}
               </button>
             ))}
           </div>
@@ -2432,6 +2718,79 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Real-Time Direct WebRTC Performance Telemetry HUD (Collapsible) */}
+      {showStatsHud && (
+        <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-1.5 px-3 py-2 bg-gray-900/90 border border-gray-800 rounded-xl text-[10px] shrink-0">
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">E2E Latency</div>
+            <div className="font-mono font-bold text-cyan-300">{streamStats.e2eMs !== null ? `${streamStats.e2eMs} ms` : 'Measuring...'}</div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">RTT</div>
+            <div className="font-mono font-bold text-white">{streamStats.rttMs !== null ? `${streamStats.rttMs} ms` : '—'}</div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">FPS</div>
+            <div className="font-mono font-bold text-emerald-400">{streamStats.fps}</div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">Bitrate</div>
+            <div className="font-mono font-bold text-white">
+              {streamStats.bitrateKbps >= 1000 ? `${(streamStats.bitrateKbps / 1000).toFixed(2)} Mbps` : `${streamStats.bitrateKbps} kbps`}
+            </div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">Resolution</div>
+            <div className="font-mono font-bold text-white">{streamStats.resolution}</div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">Packet Loss</div>
+            <div className={`font-mono font-bold ${streamStats.packetLossPct > 2 ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {streamStats.packetLossPct.toFixed(1)}%
+            </div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">Jitter</div>
+            <div className="font-mono font-bold text-white">{streamStats.jitterMs.toFixed(1)} ms</div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">ICE Candidate</div>
+            <div className="font-mono font-bold text-indigo-300 truncate" title={streamStats.iceCandidateType}>
+              {streamStats.iceCandidateType}
+            </div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800">
+            <div className="text-gray-500">Host CPU/RAM/GPU</div>
+            <div className="font-mono font-bold text-amber-300">
+              {streamStats.hostCpuPct !== null ? `${streamStats.hostCpuPct}%/${streamStats.hostRamPct}%/${streamStats.hostGpuPct ?? 0}%` : '—'}
+            </div>
+          </div>
+          <div className="px-2 py-1 rounded-lg bg-gray-950/70 border border-gray-800 flex flex-col justify-between">
+            <div className="text-gray-500">Res / FPS</div>
+            <div className="flex items-center gap-1">
+              {([720, 1080] as const).map((r) => (
+                <button
+                  key={r}
+                  onClick={() => sendStreamConfig(profile, r, customMaxFps)}
+                  className={`px-1 rounded font-mono font-bold ${customMaxSize === r ? 'bg-indigo-600 text-white' : 'bg-gray-800 text-gray-300 hover:text-white'}`}
+                >
+                  {r}p
+                </button>
+              ))}
+              {([30, 60] as const).map((f) => (
+                <button
+                  key={f}
+                  onClick={() => sendStreamConfig(profile, customMaxSize, f)}
+                  className={`px-1 rounded font-mono font-bold ${customMaxFps === f ? 'bg-emerald-600 text-white' : 'bg-gray-800 text-gray-300 hover:text-white'}`}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Quick Text Input Prompt Bar */}
       {showKeyboardInput && (

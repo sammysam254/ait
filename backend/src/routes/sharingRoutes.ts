@@ -151,27 +151,24 @@ router.post('/public/:token/verify-pin', async (req: Request, res: Response) => 
     return res.status(401).json({ error: result.error });
   }
 
-  const sharedDevice = result.deviceId ? inMemoryDb.devices.get(result.deviceId) : undefined;
-  const sharedAgent = sharedDevice ? inMemoryDb.agents.get(sharedDevice.agent_id) : undefined;
-  const directHost = !!(sharedDevice && sharedAgent && isDirectStreamFresh(sharedAgent));
-  const streamWsUrl = directHost
-    ? createDirectStreamUrl(sharedAgent!, sharedDevice!.id, sharedDevice!.adb_serial, !!result.allowControl)
-    : null;
-
-  if (!streamWsUrl) {
-    return res.status(503).json({
-      error: 'Host PC direct streaming tunnel is currently offline or starting up. Please ensure the Windows Host Agent is running and try again in a few seconds.',
-    });
-  }
+  const signalingHost = process.env.SIGNALING_WS_HOST || 'api.vertext.online';
+  const signalingWsUrl = `wss://${signalingHost}/ws?token=${encodeURIComponent(result.sessionToken || '')}&deviceId=${result.deviceId}`;
 
   return res.json({
     success: true,
     sessionToken: result.sessionToken,
     deviceId: result.deviceId,
     allowControl: result.allowControl,
-    streamWsUrl,
+    streamWsUrl: signalingWsUrl,
+    signalingWsUrl,
     fallbackStreamWsUrl: null,
     directHost: true,
+    directWebRtcOnly: true,
+    iceServers: [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ],
   });
 });
 

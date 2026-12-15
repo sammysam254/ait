@@ -330,20 +330,20 @@ for %%I in ("%NODE_BIN%") do set "NODE_DIR=%%~dpI"
 if exist "%NODE_DIR%npm.cmd" set "NPM_BIN=%NODE_DIR%npm.cmd"
 if not defined NPM_BIN set "NPM_BIN=npm"
 
-REM Verify ws loads cleanly before proceeding; install automatically if missing or broken
+REM Verify ws and werift (Direct P2P UDP WebRTC) load cleanly before proceeding; install automatically if missing
 pushd "%VERTEX_DIR%"
-"%NODE_BIN%" -e "require('ws');" >nul 2>&1
+"%NODE_BIN%" -e "require('ws'); require('werift');" >nul 2>&1
 if %errorLevel% neq 0 (
-    echo [*] Installing high-speed WebSocket engine ^(ws^)...
-    call "%NPM_BIN%" install --no-save --no-audit --no-fund ws
-    "%NODE_BIN%" -e "require('ws');" >nul 2>&1
+    echo [*] Installing WebSocket signaling ^(ws^) + Direct P2P WebRTC ^(werift^)...
+    call "%NPM_BIN%" install --no-save --no-audit --no-fund ws werift
+    "%NODE_BIN%" -e "require('ws'); require('werift');" >nul 2>&1
     if %errorLevel% equ 0 (
-        echo [OK] ws installed and verified!
+        echo [OK] ws and werift installed and verified! Direct P2P UDP WebRTC enabled.
     ) else (
-        echo [!] Warning: ws could not be verified.
+        echo [!] Warning: werift could not be verified. Check internet access or retry setup.
     )
 ) else (
-    echo [OK] ws already installed and verified.
+    echo [OK] ws and werift already installed and verified.
 )
 
 REM Ensure cloudflared.exe is present for zero-hop Host-Direct Streaming (0 video traffic through Contabo!)

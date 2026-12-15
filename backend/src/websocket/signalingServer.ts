@@ -598,10 +598,15 @@ export class SignalingServer {
 
           case 'webrtc-offer':
           case 'webrtc-answer':
+          case 'webrtc-error':
           case 'ice-candidate': {
+            // STRICT NO-TURN POLICY: drop any relay ICE candidate at the signaling layer
+            if (msg.type === 'ice-candidate' && msg.candidate && /\btyp\s+relay\b/i.test(String(msg.candidate))) {
+              break;
+            }
             const devId = msg.deviceId || session.deviceId;
             if (msg.type === 'webrtc-answer') {
-              console.log(`[WebRTC-Relay] Answer from agent -> viewer ${msg.viewerId || '?'} (device ${devId})`);
+              console.log(`[WebRTC-Signaling] Direct P2P Answer from agent -> viewer ${msg.viewerId || '?'} (device ${devId})`);
             }
             if (devId) {
               const room = this.getRoom(devId);
@@ -999,8 +1004,12 @@ export class SignalingServer {
           case 'webrtc-offer':
           case 'webrtc-answer':
           case 'ice-candidate': {
+            // STRICT NO-TURN POLICY: drop any relay ICE candidate at the signaling layer
+            if (msg.type === 'ice-candidate' && msg.candidate && /\btyp\s+relay\b/i.test(String(msg.candidate))) {
+              break;
+            }
             if (msg.type === 'webrtc-offer') {
-              console.log(`[WebRTC-Relay] Offer from viewer ${session.viewerId || '?'} -> agent=${!!agentSession} (device ${dev ? dev.id : deviceId})`);
+              console.log(`[WebRTC-Signaling] Direct P2P Offer from viewer ${session.viewerId || '?'} -> agent=${!!agentSession} (device ${dev ? dev.id : deviceId})`);
             }
             // Forward viewer WebRTC UDP signaling to the agent with viewerId + canonical deviceId/serial
             if (agentSession && agentSession.ws.readyState === WebSocket.OPEN) {
