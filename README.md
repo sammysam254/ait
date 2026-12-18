@@ -6,6 +6,31 @@ Vertex SaaS allows multiple customers to connect their Android phones to individ
 
 ---
 
+## 📱 How to Setup & Debug Android Phones (Quick Start Guide)
+
+### Step 1: Enable USB Debugging on Each Android Phone
+1. Open **Settings** → **About phone** on your Android device.
+2. Tap **Build number** **7 times** quickly until you see *"You are now a developer!"* (enter your PIN if prompted).
+   - **Samsung:** Settings → About phone → Software information → Build number (tap 7×).
+   - **Xiaomi / Redmi / Poco:** Tap **MIUI / HyperOS version** 7×, then enable both **USB debugging** and **USB debugging (Security settings)**.
+   - **BLU / Motorola / TCL / Google Pixel:** Settings → About phone → Build number (tap 7×) → System → Developer options.
+3. Go to **Settings → System → Developer options** (or bottom of Settings on Samsung) and toggle **USB debugging** to **ON**, then tap **OK**.
+4. Connect the phone to your Windows PC with a **data-capable USB cable**.
+5. When **"Allow USB debugging?"** pops up on the phone screen, check **"Always allow from this computer"** and tap **Allow**.
+
+### Step 2: Download & Run the Windows Host Setup Agent
+1. Sign in to your Vertext Digital portal (`yourbrand.vertext.online`) and open **Setup Script**.
+2. Click **DOWNLOAD SETUP.BAT** to download your unique organization installer.
+3. Double-click `vertext-setup.bat` on your 64-bit Windows PC (if Windows SmartScreen appears, click **More info → Run anyway**).
+4. The script automatically installs Node.js, ADB, `scrcpy 3.3.4`, and `cloudflared`, enrolls your host PC, and starts streaming all connected Android phones.
+5. Keep the black agent console window open while streaming and open **Devices** in your browser to control your phones at 60 FPS.
+
+### Need Help With Setup?
+Contact our setup support team on **WhatsApp anytime at `0706499848` (`+254 706 499 848`)**:
+- WhatsApp Direct: https://wa.me/254706499848
+
+---
+
 ## 🏛 System Architecture
 
 ```mermaid
