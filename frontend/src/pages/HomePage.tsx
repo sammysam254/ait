@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Smartphone,
@@ -35,22 +35,25 @@ import {
   ChevronLeft,
   ChevronRight,
   Presentation,
+  Volume2,
+  VolumeX,
+  Film,
 } from 'lucide-react';
 
 const WHATSAPP_NUMBER_DISPLAY = '0706499848';
 const WHATSAPP_URL =
   'https://wa.me/254706499848?text=Hello%20Vertext%20Digital%20Support%2C%20I%20need%20help%20debugging%20my%20Android%20phones%20and%20setting%20up%20the%20Windows%20host%20agent.';
 
-const SLIDE_DURATION_MS = 12000;
-
 interface PresentationSlide {
   id: number;
   slideNumber: string;
+  durationLabel: string;
   badge: string;
   shortTitle: string;
   title: string;
   presenterNote: string;
   image: string;
+  video: string;
   imageAlt: string;
   captionTitle: string;
   captionDetail: string;
@@ -63,13 +66,15 @@ const PRESENTATION_SLIDES: PresentationSlide[] = [
   {
     id: 0,
     slideNumber: '01',
-    badge: 'SLIDE 01 • PHONE DEBUGGING',
+    durationLabel: '0:31',
+    badge: 'VIDEO 01 • PHONE DEBUGGING',
     shortTitle: 'Debug Android Phones',
     title: 'Step 1: Enable USB Debugging on Your Android Phone',
     presenterNote:
-      'Before plugging any phone into your computer, turn on USB Debugging once. It takes 30 seconds and never needs to be repeated.',
+      'Watch every tap live: open Settings → About Phone, tap Build Number 7 times, switch USB Debugging ON, check Always allow, and tap Allow.',
     image: '/slides/slide-1-debug.jpg',
-    imageAlt: '3D presenter showing how to enable Developer Options and USB Debugging on an Android phone',
+    video: '/videos/step-1-debug-phone.mp4',
+    imageAlt: '3D presenter video showing how to tap Build Number 7 times and enable USB Debugging on Android',
     captionTitle: 'Android Settings → Developer Options',
     captionDetail: 'Tap Build Number 7× → Switch USB Debugging ON → Tap Always Allow',
     accentClass: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30',
@@ -96,13 +101,15 @@ const PRESENTATION_SLIDES: PresentationSlide[] = [
   {
     id: 1,
     slideNumber: '02',
-    badge: 'SLIDE 02 • DOWNLOAD AGENT',
+    durationLabel: '0:21',
+    badge: 'VIDEO 02 • DOWNLOAD AGENT',
     shortTitle: 'Download setup.bat',
     title: 'Step 2: Download Your Unique Host Agent Script',
     presenterNote:
-      'Log in to your Vertext Digital dashboard on your Windows PC and download your pre-configured setup.bat installer in one click.',
+      'Watch how to click Setup Script in your portal sidebar and click DOWNLOAD SETUP.BAT—your organization token is already embedded inside.',
     image: '/slides/slide-2-download.jpg',
-    imageAlt: '3D presenter downloading the Vertext Digital Windows setup.bat host agent from the dashboard',
+    video: '/videos/step-2-download-agent.mp4',
+    imageAlt: '3D presenter video showing how to click Setup Script and download vertext-setup.bat',
     captionTitle: 'yourbrand.vertext.online / Setup Script',
     captionDetail: 'One-click download of vertext-setup.bat pre-linked to your organization',
     accentClass: 'text-cyan-300 bg-cyan-500/15 border-cyan-500/30',
@@ -113,7 +120,7 @@ const PRESENTATION_SLIDES: PresentationSlide[] = [
         detail: 'Access your private subdomain (e.g. yourbrand.vertext.online).',
       },
       {
-        lead: 'Open the "Setup Script" page',
+        lead: 'Click "Setup Script" in sidebar',
         detail: 'Found directly in the left navigation sidebar of your dashboard.',
       },
       {
@@ -129,13 +136,15 @@ const PRESENTATION_SLIDES: PresentationSlide[] = [
   {
     id: 2,
     slideNumber: '03',
-    badge: 'SLIDE 03 • RUN WINDOWS AGENT',
+    durationLabel: '0:30',
+    badge: 'VIDEO 03 • RUN WINDOWS AGENT',
     shortTitle: 'Run Agent & Plug USB',
     title: 'Step 3: Double-Click setup.bat & Connect Your Phones',
     presenterNote:
-      'Double-click the downloaded script. It installs ADB, scrcpy, and your fast Host-Direct tunnel automatically while detecting all USB phones.',
+      'Watch every click: double-click vertext-setup.bat, click More info → Run anyway on Windows SmartScreen, and watch all USB phones sync online.',
     image: '/slides/slide-3-run-agent.jpg',
-    imageAlt: '3D presenter running the Windows Host Agent with multiple Android phones plugged into a USB hub',
+    video: '/videos/step-3-run-agent.mp4',
+    imageAlt: '3D presenter video showing double-clicking vertext-setup.bat, SmartScreen clicks, and live CMD terminal',
     captionTitle: 'Administrator: vertext-setup.bat',
     captionDetail: 'Auto-installs Node.js, ADB, scrcpy 3.3.4 & opens Direct Host Tunnel',
     accentClass: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30',
@@ -143,52 +152,54 @@ const PRESENTATION_SLIDES: PresentationSlide[] = [
     points: [
       {
         lead: 'Double-click vertext-setup.bat',
-        detail: 'If Windows SmartScreen pops up, click More info → Run anyway.',
+        detail: 'Open your Downloads folder and double-click the installer.',
       },
       {
-        lead: 'Zero manual configuration',
-        detail: 'Automatically installs ADB, scrcpy 3.3.4, and Direct Host Tunnel.',
+        lead: 'SmartScreen: More info → Run anyway',
+        detail: 'Approve Windows Defender SmartScreen once to start the script.',
       },
       {
-        lead: 'Plug phones into a powered USB hub',
-        detail: 'Connect 1 to 15+ Android devices—each phone registers automatically.',
+        lead: 'Auto-installs ADB, scrcpy & Tunnel',
+        detail: 'Zero manual config—everything installs and authorizes automatically.',
       },
       {
-        lead: 'Leave the black agent window running',
-        detail: 'Your PC now streams directly with self-healing USB reconnects.',
+        lead: 'Keep the agent window running',
+        detail: 'Plug phones into USB and watch every device appear online.',
       },
     ],
   },
   {
     id: 3,
     slideNumber: '04',
-    badge: 'SLIDE 04 • LIVE 60 FPS CONTROL',
+    durationLabel: '0:32',
+    badge: 'VIDEO 04 • LIVE 60 FPS CONTROL',
     shortTitle: 'Stream & Control Live',
     title: 'Step 4: Control Every Phone Live From Any Browser',
     presenterNote:
-      'Open your Devices page from anywhere in the world. Tap, swipe, hear live phone audio, or share PIN-locked device links with your team.',
+      'Watch how to click Control Live on any online device, tap and swipe smoothly at 60 FPS with live audio, and create a permanent PIN share link.',
     image: '/slides/slide-4-live-control.jpg',
-    imageAlt: '3D presenter controlling live Android phone screens at 60 FPS inside a web browser dashboard',
+    video: '/videos/step-4-live-control.mp4',
+    imageAlt: '3D presenter video showing clicking Control Live, tapping and swiping a live Android phone, and sharing a PIN link',
     captionTitle: 'Live 60 FPS Host-Direct Browser Viewer',
     captionDetail: 'Instant touch & swipes • Live phone audio • PIN-protected client links',
     accentClass: 'text-violet-300 bg-violet-500/15 border-violet-500/30',
     icon: Radio,
     points: [
       {
-        lead: 'All USB phones appear online instantly',
-        detail: 'See live status, model, battery, and Android version in Devices.',
+        lead: 'Click "Control Live" on any phone',
+        detail: 'Every USB device appears online inside your Devices dashboard.',
       },
       {
-        lead: 'Zero-lag 60 FPS Host-Direct video',
-        detail: 'Streams straight from your Windows PC to the browser with live audio.',
+        lead: 'Tap, swipe & hear live audio',
+        detail: 'Zero-lag 60 FPS Host-Direct video straight from your Windows PC.',
       },
       {
-        lead: 'Full touch, swipe & hardware keys',
-        detail: 'Control apps, scroll smoothly, type text, rotate, or screenshot.',
+        lead: 'Click "Share PIN" for clients',
+        detail: 'Create permanent PIN-protected share links or assign workers.',
       },
       {
-        lead: 'Share safely with workers & clients',
-        detail: 'Create permanent PIN-protected share links or assign team roles.',
+        lead: 'WhatsApp 0706499848 anytime',
+        detail: 'Need live setup help? Message our team directly on WhatsApp.',
       },
     ],
   },
@@ -357,30 +368,69 @@ export const HomePage: React.FC = () => {
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [walkthroughStep, setWalkthroughStep] = useState<number>(0);
   const [walkthroughPlaying, setWalkthroughPlaying] = useState<boolean>(true);
+  const [videoMuted, setVideoMuted] = useState<boolean>(true);
+  const [videoProgress, setVideoProgress] = useState<number>(0);
   const [activeBulletIdx, setActiveBulletIdx] = useState<number>(0);
-
-  useEffect(() => {
-    if (!walkthroughPlaying) return;
-    const id = setInterval(() => {
-      setWalkthroughStep((prev) => (prev + 1) % PRESENTATION_SLIDES.length);
-    }, SLIDE_DURATION_MS);
-    return () => clearInterval(id);
-  }, [walkthroughPlaying, walkthroughStep]);
-
-  useEffect(() => {
-    setActiveBulletIdx(0);
-    if (!walkthroughPlaying) return;
-    const t1 = setTimeout(() => setActiveBulletIdx(1), 2800);
-    const t2 = setTimeout(() => setActiveBulletIdx(2), 5600);
-    const t3 = setTimeout(() => setActiveBulletIdx(3), 8400);
-    return () => {
-      clearTimeout(t1);
-      clearTimeout(t2);
-      clearTimeout(t3);
-    };
-  }, [walkthroughStep, walkthroughPlaying]);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const currentSlide = PRESENTATION_SLIDES[walkthroughStep];
+
+  useEffect(() => {
+    setVideoProgress(0);
+    setActiveBulletIdx(0);
+    const v = videoRef.current;
+    if (!v) return;
+    v.currentTime = 0;
+    v.muted = videoMuted;
+    if (walkthroughPlaying) {
+      v.play().catch(() => {
+        // Browser autoplay policy fallback — user can click Play directly on the video
+      });
+    } else {
+      v.pause();
+    }
+  }, [walkthroughStep]);
+
+  const toggleVideoPlay = () => {
+    const v = videoRef.current;
+    if (!v) {
+      setWalkthroughPlaying((p) => !p);
+      return;
+    }
+    if (v.paused) {
+      v.play().catch(() => {});
+      setWalkthroughPlaying(true);
+    } else {
+      v.pause();
+      setWalkthroughPlaying(false);
+    }
+  };
+
+  const toggleVideoMute = () => {
+    setVideoMuted((prev) => {
+      const next = !prev;
+      if (videoRef.current) {
+        videoRef.current.muted = next;
+        if (!next && videoRef.current.paused) {
+          videoRef.current.play().catch(() => {});
+          setWalkthroughPlaying(true);
+        }
+      }
+      return next;
+    });
+  };
+
+  const handleVideoTimeUpdate = () => {
+    const v = videoRef.current;
+    if (!v || !v.duration || !isFinite(v.duration)) return;
+    const pct = Math.min(1, Math.max(0, v.currentTime / v.duration));
+    setVideoProgress(pct);
+    setActiveBulletIdx(Math.min(3, Math.floor(pct * 4)));
+  };
+
+  const handleVideoEnded = () => {
+    setWalkthroughStep((prev) => (prev + 1) % PRESENTATION_SLIDES.length);
+  };
 
   const handlePrevSlide = () => {
     setWalkthroughStep((prev) => (prev - 1 + PRESENTATION_SLIDES.length) % PRESENTATION_SLIDES.length);
@@ -817,21 +867,21 @@ export const HomePage: React.FC = () => {
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-14 relative">
             <div className="text-center max-w-3xl mx-auto space-y-3">
               <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-bold uppercase tracking-widest">
-                <Presentation className="h-3.5 w-3.5 text-cyan-300" />
-                <span>Interactive 3D Setup Presentation • 4 Clear Slides</span>
+                <Film className="h-3.5 w-3.5 text-cyan-300" />
+                <span>4 Narrated HD Video Guides • Every Click &amp; Tap Shown</span>
               </div>
               <h2 className="text-3xl sm:text-4xl font-black text-white tracking-tight">
-                Step-by-step presentation: debug phones, install the agent &amp; go live
+                Watch step-by-step videos: debug phones, install the agent &amp; go live
               </h2>
               <p className="text-sm sm:text-base text-gray-400">
-                Browse each slide at your own pace with <strong className="text-gray-200">Prev / Next</strong> or let it present gently every 12 seconds. Need live setup help? WhatsApp us anytime at{' '}
+                Each narrated HD video shows our 3D presenter walking through every exact tap, click, download, SmartScreen prompt, and live phone swipe. Need help? WhatsApp us anytime at{' '}
                 <a href={WHATSAPP_URL} target="_blank" rel="noreferrer" className="text-emerald-400 font-bold hover:underline">
                   {WHATSAPP_NUMBER_DISPLAY}
                 </a>.
               </p>
             </div>
 
-            {/* PowerPoint-Style 3D Character Presentation Deck */}
+            {/* PowerPoint-Style 3D Video Presentation Deck */}
             <div className="rounded-3xl bg-[#10111a] border border-white/10 shadow-2xl shadow-black/60 overflow-hidden">
               {/* PowerPoint Window Top Toolbar */}
               <div className="px-4 sm:px-6 py-3.5 bg-[#0b0c14] border-b border-white/[0.08] flex flex-wrap items-center justify-between gap-3">
@@ -843,23 +893,35 @@ export const HomePage: React.FC = () => {
                   </div>
                   <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-white truncate">
                     <Presentation className="h-4 w-4 text-indigo-400 shrink-0" />
-                    <span className="truncate">Vertext Digital — Setup Presentation</span>
+                    <span className="truncate">Vertext Digital — Setup Video Presentation</span>
                   </div>
                   <span className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.05] border border-white/10 text-[11px] font-semibold text-gray-300">
                     <span className={`h-1.5 w-1.5 rounded-full ${walkthroughPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-amber-400'}`} />
-                    <span>{walkthroughPlaying ? 'Auto-Presenting (12s / slide)' : 'Paused — Manual Mode'}</span>
+                    <span>{walkthroughPlaying ? 'Playing HD Walkthrough' : 'Paused'}</span>
                   </span>
                 </div>
 
-                {/* Slide Controls: Prev • Slide X of 4 • Pause/Play • Next */}
-                <div className="flex items-center gap-2">
+                {/* Video Deck Controls: Sound • Video X/4 • Prev • Play/Pause • Next */}
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleVideoMute}
+                    className={`px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition ${
+                      videoMuted
+                        ? 'bg-emerald-600/20 hover:bg-emerald-600/35 border-emerald-500/45 text-emerald-300'
+                        : 'bg-emerald-600 hover:bg-emerald-500 border-emerald-400 text-white shadow-md shadow-emerald-600/30'
+                    }`}
+                  >
+                    {videoMuted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+                    <span>{videoMuted ? 'Unmute Voice' : 'Voice ON'}</span>
+                  </button>
                   <span className="px-2.5 py-1 rounded-lg bg-indigo-500/15 border border-indigo-500/30 text-xs font-mono font-bold text-indigo-200">
-                    Slide {walkthroughStep + 1} / {PRESENTATION_SLIDES.length}
+                    Video {walkthroughStep + 1} / {PRESENTATION_SLIDES.length}
                   </span>
                   <button
                     type="button"
                     onClick={handlePrevSlide}
-                    aria-label="Previous slide"
+                    aria-label="Previous video"
                     className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-gray-200 inline-flex items-center gap-1 transition"
                   >
                     <ChevronLeft className="h-4 w-4" />
@@ -867,7 +929,7 @@ export const HomePage: React.FC = () => {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setWalkthroughPlaying((p) => !p)}
+                    onClick={toggleVideoPlay}
                     className="px-3 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-gray-200 inline-flex items-center gap-1.5 transition"
                   >
                     {walkthroughPlaying ? (
@@ -885,7 +947,7 @@ export const HomePage: React.FC = () => {
                   <button
                     type="button"
                     onClick={handleNextSlide}
-                    aria-label="Next slide"
+                    aria-label="Next video"
                     className="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-xs font-bold text-white inline-flex items-center gap-1 shadow-md shadow-indigo-600/30 transition"
                   >
                     <span className="hidden sm:inline">Next</span>
@@ -894,48 +956,94 @@ export const HomePage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Main PowerPoint Slide Canvas */}
+              {/* Full-Width 16:9 HD Narrated Click-by-Click Video Stage */}
               <div
                 key={`slide-canvas-${walkthroughStep}`}
-                className="p-5 sm:p-8 lg:p-10 grid lg:grid-cols-12 gap-8 items-center animate-ppt-slide bg-gradient-to-br from-[#121322] via-[#10111a] to-[#0c0d16]"
+                className="p-4 sm:p-6 lg:p-8 space-y-6 animate-ppt-slide bg-gradient-to-br from-[#121322] via-[#10111a] to-[#0c0d16]"
               >
-                {/* Left Slide Content: Title, Presenter Note & Clear Numbered Points */}
-                <div className="lg:col-span-5 space-y-5 order-2 lg:order-1">
-                  <div className="space-y-2.5">
-                    <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-mono font-bold ${currentSlide.accentClass}`}>
-                      <span>{currentSlide.badge}</span>
+                <div className="relative rounded-2xl overflow-hidden border border-white/15 bg-[#070810] shadow-2xl shadow-indigo-950/60">
+                  <div className="aspect-video w-full relative bg-[#070810]">
+                    <video
+                      ref={videoRef}
+                      key={currentSlide.video}
+                      src={currentSlide.video}
+                      poster={currentSlide.image}
+                      controls
+                      playsInline
+                      autoPlay
+                      muted={videoMuted}
+                      preload="metadata"
+                      onTimeUpdate={handleVideoTimeUpdate}
+                      onEnded={handleVideoEnded}
+                      onPlay={() => setWalkthroughPlaying(true)}
+                      onPause={() => setWalkthroughPlaying(false)}
+                      className="w-full h-full object-contain bg-[#070810]"
+                    />
+                    {videoMuted && (
+                      <button
+                        type="button"
+                        onClick={toggleVideoMute}
+                        className="absolute top-3 right-3 px-3.5 py-2 rounded-xl bg-emerald-600/95 hover:bg-emerald-500 text-white text-xs font-extrabold shadow-xl shadow-black/50 inline-flex items-center gap-2 transition backdrop-blur-sm"
+                      >
+                        <Volume2 className="h-4 w-4 animate-pulse" />
+                        <span>Click to Hear Voice Guide</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Live Synced Slide Breakdown Below Video */}
+                <div className="space-y-4">
+                  <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-mono font-bold ${currentSlide.accentClass}`}>
+                        <span>{currentSlide.badge}</span>
+                        <span>•</span>
+                        <span>{currentSlide.durationLabel}</span>
+                      </div>
+                      <h3 className="text-xl sm:text-2xl font-black text-white tracking-tight">
+                        {currentSlide.title}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-gray-400">
+                        {currentSlide.presenterNote}
+                      </p>
                     </div>
-                    <h3 className="text-2xl sm:text-3xl font-black text-white leading-tight tracking-tight">
-                      {currentSlide.title}
-                    </h3>
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      <a
+                        href="#setup-guide"
+                        className="px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white inline-flex items-center gap-1.5 transition"
+                      >
+                        <BookOpen className="h-3.5 w-3.5 text-cyan-400" />
+                        <span>Written Guide</span>
+                      </a>
+                      <a
+                        href={WHATSAPP_URL}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 inline-flex items-center gap-1.5 transition"
+                      >
+                        <MessageCircle className="h-3.5 w-3.5" />
+                        <span>WhatsApp Help: {WHATSAPP_NUMBER_DISPLAY}</span>
+                      </a>
+                    </div>
                   </div>
 
-                  {/* 3D Presenter Explanation Quote */}
-                  <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08] flex items-start gap-3">
-                    <div className="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300 shrink-0 mt-0.5">
-                      <Sparkles className="h-4 w-4" />
-                    </div>
-                    <p className="text-sm text-gray-200 leading-relaxed">
-                      “{currentSlide.presenterNote}”
-                    </p>
-                  </div>
-
-                  {/* Progressive PowerPoint Bullet Steps */}
-                  <ol className="space-y-2.5">
+                  {/* 4 Live-Synced Click Step Cards */}
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
                     {currentSlide.points.map((pt, idx) => {
-                      const isCurrent = walkthroughPlaying && activeBulletIdx === idx;
-                      const isDone = !walkthroughPlaying || activeBulletIdx > idx;
+                      const isCurrent = activeBulletIdx === idx;
+                      const isDone = activeBulletIdx > idx;
                       return (
-                        <li
+                        <div
                           key={pt.lead}
-                          className={`p-3 rounded-2xl border transition-all duration-500 flex items-start gap-3 ${
+                          className={`p-3.5 rounded-2xl border transition-all duration-300 flex items-start gap-2.5 ${
                             isCurrent
-                              ? 'bg-indigo-600/15 border-indigo-400/50 shadow-lg shadow-indigo-950/40'
+                              ? 'bg-indigo-600/15 border-indigo-400/55 shadow-lg shadow-indigo-950/40'
                               : 'bg-white/[0.02] border-white/[0.06]'
                           }`}
                         >
                           <div
-                            className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5 transition-colors duration-500 ${
+                            className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 mt-0.5 ${
                               isCurrent
                                 ? 'bg-indigo-500 text-white'
                                 : isDone
@@ -943,82 +1051,20 @@ export const HomePage: React.FC = () => {
                                   : 'bg-white/[0.06] text-gray-400'
                             }`}
                           >
-                            {isDone && !isCurrent ? <CheckCircle2 className="h-3.5 w-3.5" /> : idx + 1}
+                            {isDone ? <CheckCircle2 className="h-3.5 w-3.5" /> : idx + 1}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-white leading-snug">{pt.lead}</div>
-                            <div className="text-xs text-gray-400 mt-0.5 leading-relaxed">{pt.detail}</div>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ol>
-
-                  {/* Slide Action Footer */}
-                  <div className="pt-1 flex flex-wrap items-center gap-2.5">
-                    <a
-                      href="#setup-guide"
-                      className="px-4 py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-bold text-white inline-flex items-center gap-1.5 transition"
-                    >
-                      <BookOpen className="h-3.5 w-3.5 text-cyan-400" />
-                      <span>Read Full Written Guide</span>
-                    </a>
-                    <a
-                      href={WHATSAPP_URL}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="px-4 py-2.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-xs font-bold text-emerald-300 inline-flex items-center gap-1.5 transition"
-                    >
-                      <MessageCircle className="h-3.5 w-3.5" />
-                      <span>WhatsApp Help: {WHATSAPP_NUMBER_DISPLAY}</span>
-                    </a>
-                  </div>
-                </div>
-
-                {/* Right Slide Visual: 16:9 Studio 3D Human Character Illustration */}
-                <div className="lg:col-span-7 order-1 lg:order-2">
-                  <div className="relative rounded-2xl overflow-hidden border border-white/15 bg-[#090a12] shadow-2xl shadow-indigo-950/50">
-                    <div className="aspect-[16/10] w-full overflow-hidden relative">
-                      <img
-                        src={currentSlide.image}
-                        alt={currentSlide.imageAlt}
-                        className={`w-full h-full object-cover ${walkthroughPlaying ? 'animate-gentle-zoom' : ''}`}
-                      />
-                      {/* Subtle dark vignette for crisp overlay legibility */}
-                      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#090a12] via-[#090a12]/15 to-transparent" />
-
-                      {/* Top-Left Slide Number Pill */}
-                      <div className="absolute top-3.5 left-3.5 px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[11px] font-mono font-bold text-white flex items-center gap-2">
-                        <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                        <span>SLIDE {currentSlide.slideNumber}</span>
-                      </div>
-
-                      {/* Bottom Slide Visual Caption Strip */}
-                      <div className="absolute bottom-0 inset-x-0 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-                        <div>
-                          <div className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                            {currentSlide.captionTitle}
-                          </div>
-                          <div className="text-sm sm:text-base font-extrabold text-white mt-0.5">
-                            {currentSlide.captionDetail}
+                            <div className="text-xs font-bold text-white leading-snug">{pt.lead}</div>
+                            <div className="text-[11px] text-gray-400 mt-1 leading-relaxed">{pt.detail}</div>
                           </div>
                         </div>
-                        {walkthroughStep === PRESENTATION_SLIDES.length - 1 && (
-                          <Link
-                            to="/register"
-                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-extrabold shadow-lg shadow-indigo-600/40 inline-flex items-center gap-1.5 shrink-0 transition"
-                          >
-                            <span>Start 5-Day Trial</span>
-                            <ArrowRight className="h-3.5 w-3.5" />
-                          </Link>
-                        )}
-                      </div>
-                    </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
 
-              {/* Bottom PowerPoint Slide Filmstrip (4 Clickable 3D Thumbnails) */}
+              {/* Bottom PowerPoint Video Playlist Filmstrip (4 Clickable HD Video Chapters) */}
               <div className="p-4 sm:p-5 bg-[#0b0c14] border-t border-white/[0.08]">
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
                   {PRESENTATION_SLIDES.map((slide) => {
@@ -1028,7 +1074,10 @@ export const HomePage: React.FC = () => {
                       <button
                         key={slide.id}
                         type="button"
-                        onClick={() => setWalkthroughStep(slide.id)}
+                        onClick={() => {
+                          setWalkthroughStep(slide.id);
+                          setWalkthroughPlaying(true);
+                        }}
                         className={`group relative overflow-hidden rounded-2xl border text-left transition-all ${
                           isActive
                             ? 'bg-indigo-600/15 border-indigo-400/60 ring-1 ring-indigo-400/30 shadow-lg shadow-indigo-950/50'
@@ -1042,24 +1091,27 @@ export const HomePage: React.FC = () => {
                               alt={slide.shortTitle}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                             />
-                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[9px] font-mono font-bold text-white">
-                              {slide.slideNumber}
+                            <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                              <Play className="h-3.5 w-3.5 text-white fill-white/90" />
+                            </div>
+                            <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/80 text-[9px] font-mono font-bold text-white">
+                              {slide.durationLabel}
                             </span>
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-indigo-300">
                               <Icon className="h-3 w-3 shrink-0" />
-                              <span>SLIDE {slide.slideNumber}</span>
+                              <span>VIDEO {slide.slideNumber}</span>
                             </div>
                             <div className={`text-xs font-bold truncate mt-0.5 ${isActive ? 'text-white' : 'text-gray-300'}`}>
                               {slide.shortTitle}
                             </div>
                           </div>
                         </div>
-                        {isActive && walkthroughPlaying && (
+                        {isActive && (
                           <div
-                            key={`progress-${walkthroughStep}`}
-                            className="absolute bottom-0 left-0 h-1 bg-gradient-to-r from-indigo-400 via-cyan-400 to-emerald-400 animate-step-progress"
+                            className="absolute bottom-0 left-0 h-1 bg-gradient-to-r from-indigo-400 via-cyan-400 to-emerald-400 transition-all duration-150"
+                            style={{ width: `${Math.max(4, Math.round(videoProgress * 100))}%` }}
                           />
                         )}
                       </button>
