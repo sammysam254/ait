@@ -24,6 +24,8 @@ export const DevicesPage: React.FC = () => {
   const [devices, setDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'online' | 'offline'>('all');
 
   // Share Modal State
   const [shareModalDevice, setShareModalDevice] = useState<Device | null>(null);
@@ -145,26 +147,62 @@ export const DevicesPage: React.FC = () => {
   };
 
   const isCustomer = user?.role === 'customer' || user?.role === 'admin';
+  const filteredDevices = devices.filter((d) => {
+    const q = searchQuery.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      (d.device_name || '').toLowerCase().includes(q) ||
+      (d.adb_serial || '').toLowerCase().includes(q) ||
+      (d.model || '').toLowerCase().includes(q) ||
+      (d.manufacturer || '').toLowerCase().includes(q);
+    if (!matchesSearch) return false;
+    if (statusFilter === 'online') return d.status === 'online' || d.status === 'streaming';
+    if (statusFilter === 'offline') return d.status === 'offline';
+    return true;
+  });
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
         <div>
-          <h1 className="text-2xl font-extrabold text-white tracking-tight">Android Device Fleet</h1>
-          <p className="text-xs md:text-sm text-gray-400">
+          <h1 className="text-2xl font-black text-white tracking-tight">Android Device Fleet</h1>
+          <p className="text-xs sm:text-sm text-gray-400">
             {user?.role === 'assigned_user'
-              ? 'Devices explicitly assigned to your subordinate account'
-              : `Managing ${devices.length} registered Android device(s)`}
+              ? 'Devices explicitly assigned to your team account'
+              : `Managing ${devices.length} registered Android device(s) • ${devices.filter((d) => d.status === 'online' || d.status === 'streaming').length} online`}
           </p>
         </div>
 
-        <button
-          onClick={loadDevices}
-          className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-gray-800 text-gray-300 hover:text-white border border-gray-700 text-xs transition"
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Fleet</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 w-full lg:w-auto">
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search name, model, or serial..."
+            className="flex-1 lg:w-60 px-3.5 py-2 rounded-xl bg-[#0e101a] border border-white/[0.09] text-xs text-white placeholder-gray-500 focus:outline-none focus:border-indigo-400"
+          />
+          <div className="inline-flex rounded-xl bg-[#0e101a] border border-white/[0.08] p-1 text-xs">
+            {(['all', 'online', 'offline'] as const).map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`px-2.5 py-1 rounded-lg font-semibold capitalize transition ${
+                  statusFilter === st ? 'bg-indigo-600 text-white' : 'text-gray-400 hover:text-white'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+          <button
+            onClick={loadDevices}
+            className="flex items-center gap-2 px-3.5 py-2 rounded-xl bg-[#0e101a] hover:bg-white/[0.06] text-gray-200 border border-white/[0.09] text-xs font-semibold transition"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Plan Device Limit Banner when excess devices are locked */}
@@ -190,60 +228,64 @@ export const DevicesPage: React.FC = () => {
         </div>
       )}
 
-      {devices.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-gray-800 p-12 text-center space-y-3">
+      {filteredDevices.length === 0 ? (
+        <div className="rounded-3xl border border-dashed border-white/[0.1] bg-[#0c0e17] p-12 text-center space-y-3">
           <Smartphone className="h-12 w-12 text-gray-600 mx-auto" />
-          <h3 className="text-lg font-semibold text-gray-300">No devices available</h3>
-          <p className="text-xs text-gray-500 max-w-md mx-auto">
-            {user?.role === 'assigned_user'
-              ? 'Your account does not have any assigned devices yet. Ask your account owner to assign an Android phone to you.'
-              : 'Plug an Android phone into your Windows computer with USB Debugging enabled. The agent will discover it automatically.'}
+          <h3 className="text-lg font-semibold text-gray-200">
+            {devices.length > 0 ? 'No matching devices' : 'No devices available'}
+          </h3>
+          <p className="text-xs text-gray-400 max-w-md mx-auto">
+            {devices.length > 0
+              ? 'Try clearing your search or status filter.'
+              : user?.role === 'assigned_user'
+                ? 'Your account does not have any assigned devices yet. Ask your account owner to assign an Android phone to you.'
+                : 'Plug an Android phone into your Windows computer with USB Debugging enabled. The agent will discover it automatically.'}
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {devices.map((device) => {
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+          {filteredDevices.map((device) => {
             const isOnline = device.status === 'online' || device.status === 'streaming';
             const isPlanLocked = !!device.plan_locked;
             return (
               <div
                 key={device.id}
-                className={`rounded-2xl bg-gray-900/70 border transition flex flex-col justify-between overflow-hidden shadow-xl ${
+                className={`rounded-2xl bg-[#0e101a] border transition flex flex-col justify-between overflow-hidden shadow-xl ${
                   isPlanLocked
-                    ? 'border-amber-500/40 opacity-90'
-                    : 'border-gray-800/80 hover:border-gray-700'
+                    ? 'border-amber-500/40 opacity-95'
+                    : 'border-white/[0.07] hover:border-indigo-400/35'
                 }`}
               >
                 {/* Header */}
                 <div className="p-5 pb-3 space-y-3">
-                  <div className="flex items-start justify-between">
-                    <div className="flex items-center gap-3">
-                      <div className={`h-11 w-11 rounded-xl flex items-center justify-center border shadow-inner ${
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className={`h-11 w-11 rounded-xl flex items-center justify-center border shrink-0 ${
                         isPlanLocked
                           ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                          : 'bg-gradient-to-tr from-gray-800 to-gray-700/80 text-indigo-400 border-gray-700'
+                          : 'bg-white/[0.04] text-indigo-300 border-white/[0.08]'
                       }`}>
-                        {isPlanLocked ? <Lock className="h-5 w-5" /> : <Smartphone className="h-6 w-6" />}
+                        {isPlanLocked ? <Lock className="h-5 w-5" /> : <Smartphone className="h-5 w-5" />}
                       </div>
-                      <div>
-                        <h3 className="font-bold text-sm text-gray-100">{device.device_name}</h3>
-                        <div className="text-xs text-gray-400">
-                          {device.manufacturer} • Model: {device.model}
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-sm text-white truncate">{device.device_name}</h3>
+                        <div className="text-xs text-gray-400 truncate">
+                          {device.manufacturer} • {device.model}
                         </div>
                       </div>
                     </div>
                     {isPlanLocked ? (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/15 text-amber-300 border-amber-500/40 uppercase tracking-wide">
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold border bg-amber-500/15 text-amber-300 border-amber-500/35 uppercase tracking-wide shrink-0">
                         Locked · Limit
                       </span>
                     ) : (
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wide border shrink-0 ${
                           device.status === 'streaming'
-                            ? 'bg-purple-500/10 text-purple-400 border-purple-500/30'
+                            ? 'bg-indigo-500/15 text-indigo-300 border-indigo-400/30'
                             : isOnline
-                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/30'
-                            : 'bg-gray-800 text-gray-400 border-gray-700'
+                            ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/25'
+                            : 'bg-white/[0.04] text-gray-400 border-white/10'
                         }`}
                       >
                         {device.status}
@@ -252,28 +294,28 @@ export const DevicesPage: React.FC = () => {
                   </div>
 
                   {/* Device Specs Table */}
-                  <div className="grid grid-cols-2 gap-2 text-xs bg-gray-950/60 p-3 rounded-xl border border-gray-800/60">
-                    <div className="col-span-2 flex items-center justify-between bg-gray-900/60 px-2 py-1.5 rounded-lg border border-gray-800/80">
-                      <span className="text-gray-400 font-semibold text-[10px] uppercase">Device Serial</span>
-                      <span className="font-mono text-emerald-400 font-bold select-all text-xs bg-emerald-950/40 px-1.5 py-0.5 rounded border border-emerald-500/30">
+                  <div className="grid grid-cols-2 gap-2 text-xs bg-[#080910] p-3 rounded-xl border border-white/[0.05]">
+                    <div className="col-span-2 flex items-center justify-between bg-white/[0.025] px-2.5 py-1.5 rounded-lg border border-white/[0.06]">
+                      <span className="text-gray-400 font-semibold text-[10px] uppercase tracking-wider">Device Serial</span>
+                      <span className="font-mono text-emerald-300 font-bold select-all text-xs bg-emerald-500/10 px-2 py-0.5 rounded-md border border-emerald-500/25">
                         {device.adb_serial}
                       </span>
                     </div>
                     <div>
                       <span className="text-gray-500 block text-[10px] uppercase">Android OS</span>
-                      <span className="font-semibold text-gray-300">Android {device.android_version}</span>
+                      <span className="font-semibold text-gray-200">Android {device.android_version}</span>
                     </div>
                     <div>
                       <span className="text-gray-500 block text-[10px] uppercase">Resolution</span>
-                      <span className="font-semibold text-gray-300">{device.screen_width}x{device.screen_height}</span>
+                      <span className="font-semibold font-mono text-gray-200">{device.screen_width}×{device.screen_height}</span>
                     </div>
                     <div>
                       <span className="text-gray-500 block text-[10px] uppercase">Link Type</span>
-                      <span className="font-semibold text-gray-300 uppercase">{device.connection_type}</span>
+                      <span className="font-semibold font-mono text-cyan-300 uppercase">{device.connection_type} • Direct</span>
                     </div>
                     <div>
-                      <span className="text-gray-500 block text-[10px] uppercase">Last Seen</span>
-                      <span className="font-semibold text-gray-300 text-[11px]">Active</span>
+                      <span className="text-gray-500 block text-[10px] uppercase">Status</span>
+                      <span className="font-semibold text-gray-200 text-[11px]">{isOnline ? 'Ready' : 'Standby'}</span>
                     </div>
                   </div>
                 </div>

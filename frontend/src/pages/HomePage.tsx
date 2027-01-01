@@ -1,33 +1,21 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Smartphone,
   ShieldCheck,
   Zap,
   Globe,
   Users,
-  Share2,
-  MonitorSmartphone,
   ArrowRight,
   CheckCircle2,
   ChevronDown,
   Menu,
   X,
-  RotateCw,
-  Camera,
-  Home,
-  ArrowLeft,
-  Square,
-  Power,
-  Wifi,
   Lock,
-  Layers,
   Terminal,
   Sparkles,
   DownloadCloud,
   Usb,
   MessageCircle,
-  Phone,
   Play,
   Pause,
   BookOpen,
@@ -39,6 +27,7 @@ import {
   VolumeX,
   Film,
 } from 'lucide-react';
+import { InteractivePhoneSimulator } from '../components/InteractivePhoneSimulator';
 
 const WHATSAPP_NUMBER_DISPLAY = '0706499848';
 const WHATSAPP_URL =
@@ -205,77 +194,6 @@ const PRESENTATION_SLIDES: PresentationSlide[] = [
   },
 ];
 
-interface DemoDevice {
-  id: string;
-  name: string;
-  model: string;
-  android: string;
-  resolution: string;
-  latency: string;
-  fps: number;
-  accent: string;
-  screenTitle: string;
-  screenSub: string;
-  apps: { name: string; color: string }[];
-}
-
-const DEMO_DEVICES: DemoDevice[] = [
-  {
-    id: 's24',
-    name: 'Samsung Galaxy',
-    model: 'SM-S166V • USB 3.0',
-    android: 'Android 15',
-    resolution: '720 × 1560',
-    latency: '24 ms',
-    fps: 60,
-    accent: 'from-indigo-500/30 via-purple-500/20 to-cyan-500/20',
-    screenTitle: 'Vertext Digital Node #01',
-    screenSub: 'Hardware H.264 • Live Edge',
-    apps: [
-      { name: 'Social', color: 'bg-pink-500/20 text-pink-300 border-pink-500/30' },
-      { name: 'Browser', color: 'bg-sky-500/20 text-sky-300 border-sky-500/30' },
-      { name: 'Messages', color: 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30' },
-      { name: 'Camera', color: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
-    ],
-  },
-  {
-    id: 'moto',
-    name: 'Motorola Moto G',
-    model: 'moto g - 2025 • USB',
-    android: 'Android 16',
-    resolution: '720 × 1604',
-    latency: '28 ms',
-    fps: 60,
-    accent: 'from-cyan-500/30 via-indigo-500/20 to-emerald-500/20',
-    screenTitle: 'Vertext Digital Node #02',
-    screenSub: 'Zero-Idle Bandwidth Active',
-    apps: [
-      { name: 'Analytics', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' },
-      { name: 'Inbox', color: 'bg-violet-500/20 text-violet-300 border-violet-500/30' },
-      { name: 'Maps', color: 'bg-teal-500/20 text-teal-300 border-teal-500/30' },
-      { name: 'Files', color: 'bg-orange-500/20 text-orange-300 border-orange-500/30' },
-    ],
-  },
-  {
-    id: 'tcl',
-    name: 'TCL 5G Fleet',
-    model: 'T513V • USB Hub',
-    android: 'Android 15',
-    resolution: '720 × 1600',
-    latency: '26 ms',
-    fps: 60,
-    accent: 'from-emerald-500/30 via-cyan-500/20 to-indigo-500/20',
-    screenTitle: 'Vertext Digital Node #03',
-    screenSub: 'Shared Team Session',
-    apps: [
-      { name: 'Studio', color: 'bg-rose-500/20 text-rose-300 border-rose-500/30' },
-      { name: 'Feed', color: 'bg-blue-500/20 text-blue-300 border-blue-500/30' },
-      { name: 'Store', color: 'bg-lime-500/20 text-lime-300 border-lime-500/30' },
-      { name: 'Settings', color: 'bg-slate-500/20 text-slate-300 border-slate-500/30' },
-    ],
-  },
-];
-
 const FEATURE_TABS = [
   {
     id: 'streaming',
@@ -360,10 +278,6 @@ const FAQS = [
 
 export const HomePage: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [selectedDeviceIdx, setSelectedDeviceIdx] = useState(0);
-  const [activeApp, setActiveApp] = useState<string | null>(null);
-  const [lastAction, setLastAction] = useState<string>('Stream ready • 60 FPS');
-  const [isLandscape, setIsLandscape] = useState(false);
   const [activeFeatureId, setActiveFeatureId] = useState('streaming');
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
   const [walkthroughStep, setWalkthroughStep] = useState<number>(0);
@@ -440,22 +354,12 @@ export const HomePage: React.FC = () => {
     setWalkthroughStep((prev) => (prev + 1) % PRESENTATION_SLIDES.length);
   };
 
-  const activeDevice = DEMO_DEVICES[selectedDeviceIdx];
   const activeFeature = FEATURE_TABS.find((t) => t.id === activeFeatureId) || FEATURE_TABS[0];
 
-  const triggerPhoneAction = (label: string) => {
-    setLastAction(`${label} • ${activeDevice.latency}`);
-    if (label === 'Rotate Screen') {
-      setIsLandscape((prev) => !prev);
-    } else if (label === 'Home Key') {
-      setActiveApp(null);
-    }
-  };
-
   return (
-    <div className="min-h-screen bg-[#0a0a0f] text-[#e8e8f0] selection:bg-indigo-500/30 selection:text-white">
+    <div className="min-h-screen bg-[#07080d] text-[#e8ebf4] selection:bg-indigo-500/30 selection:text-white">
       {/* Sticky Frosted Header */}
-      <header className="sticky top-0 z-50 bg-[#0a0a0f]/80 backdrop-blur-xl border-b border-white/[0.07]">
+      <header className="sticky top-0 z-50 bg-[#07080d]/85 backdrop-blur-xl border-b border-white/[0.06]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center gap-2.5 group">
             <img
@@ -562,28 +466,36 @@ export const HomePage: React.FC = () => {
 
       <main id="main">
         {/* Hero Section */}
-        <section className="relative overflow-hidden pt-14 pb-20 lg:pt-20 lg:pb-28">
-          {/* Ambient Animated Glows */}
-          <div className="pointer-events-none absolute -top-36 left-1/2 -translate-x-1/2 w-[900px] h-[460px] rounded-full bg-indigo-600/15 blur-[130px] animate-float-slow" />
-          <div className="pointer-events-none absolute top-40 right-0 w-[420px] h-[420px] rounded-full bg-cyan-500/10 blur-[120px] animate-float-delayed" />
+        <section className="relative overflow-hidden pt-12 pb-20 lg:pt-18 lg:pb-24">
+          {/* Refined Subtle Grid & Studio Ambient Lighting */}
+          <div
+            className="pointer-events-none absolute inset-0 opacity-[0.035]"
+            style={{
+              backgroundImage:
+                'linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)',
+              backgroundSize: '48px 48px',
+            }}
+          />
+          <div className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[960px] h-[480px] rounded-full bg-indigo-600/15 blur-[140px] animate-float-slow" />
+          <div className="pointer-events-none absolute top-44 right-0 w-[440px] h-[440px] rounded-full bg-cyan-500/10 blur-[130px] animate-float-delayed" />
 
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-12 gap-12 items-center relative">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-12 gap-10 xl:gap-12 items-center relative">
             {/* Hero Copy */}
-            <div className="lg:col-span-6 space-y-6">
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-indigo-500/10 border border-indigo-500/25 text-indigo-300 text-xs font-semibold">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Real Android Hardware • 60 FPS Browser Control</span>
+            <div className="lg:col-span-5 space-y-6">
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.1] text-indigo-200 text-xs font-semibold shadow-inner">
+                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
+                <span>Enterprise Cloud Device Infrastructure • 60 FPS</span>
               </div>
 
-              <h1 className="text-4xl sm:text-5xl lg:text-[54px] font-black tracking-tight text-white leading-[1.08]">
-                Control real Android phones{' '}
-                <span className="bg-gradient-to-r from-indigo-400 via-purple-400 to-cyan-300 bg-clip-text text-transparent">
-                  right from your browser.
+              <h1 className="text-4xl sm:text-5xl font-black tracking-tight text-white leading-[1.06]">
+                Real Android devices,{' '}
+                <span className="bg-gradient-to-r from-indigo-400 via-sky-300 to-emerald-300 bg-clip-text text-transparent">
+                  controlled live in your browser.
                 </span>
               </h1>
 
-              <p className="text-base sm:text-lg text-gray-300/90 leading-relaxed max-w-xl">
-                <strong className="text-white">Vertext Digital</strong> turns any Windows PC and USB Android fleet into a multi-tenant cloud device farm. Stream hardware-accelerated H.264 video, share PIN-locked links, and manage remote teams with zero app installs.
+              <p className="text-base text-gray-300/90 leading-relaxed max-w-lg">
+                <strong className="text-white">Vertext Digital</strong> transforms your Windows host PCs and physical Android phones into an isolated, high-speed cloud fleet. Stream hardware H.264 video with live audio, share PIN-locked links with instant revocation, and scale remote teams effortlessly.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -591,209 +503,42 @@ export const HomePage: React.FC = () => {
                   to="/register"
                   className="px-6 py-3.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-sm shadow-xl shadow-indigo-600/30 flex items-center gap-2 transition active:translate-y-px"
                 >
-                  <span>Create Free Account</span>
+                  <span>Start 5-Day Free Trial</span>
                   <ArrowRight className="h-4 w-4" />
                 </Link>
                 <Link
                   to="/login"
-                  className="px-6 py-3.5 rounded-xl border border-white/15 bg-white/[0.03] hover:bg-white/[0.07] text-white font-semibold text-sm transition"
+                  className="px-6 py-3.5 rounded-xl border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white font-semibold text-sm transition"
                 >
                   Sign In to Portal
                 </Link>
               </div>
 
-              <div className="grid grid-cols-3 gap-4 pt-4 border-t border-white/10 max-w-lg">
+              <div className="grid grid-cols-3 gap-4 pt-5 border-t border-white/[0.08] max-w-md">
                 <div>
-                  <div className="text-xl font-extrabold text-white font-mono">60 FPS</div>
-                  <div className="text-xs text-gray-400">H.264 live stream</div>
+                  <div className="text-xl font-black text-white font-mono">60 FPS</div>
+                  <div className="text-[11px] text-gray-400 mt-0.5">Host-Direct H.264</div>
                 </div>
                 <div>
-                  <div className="text-xl font-extrabold text-emerald-400 font-mono">&lt; 30 ms</div>
-                  <div className="text-xs text-gray-400">Touch & key input</div>
+                  <div className="text-xl font-black text-emerald-400 font-mono">&lt; 25 ms</div>
+                  <div className="text-[11px] text-gray-400 mt-0.5">Touch &amp; Audio Sync</div>
                 </div>
                 <div>
-                  <div className="text-xl font-extrabold text-cyan-300 font-mono">5-Day</div>
-                  <div className="text-xs text-gray-400">Free starter trial</div>
+                  <div className="text-xl font-black text-cyan-300 font-mono">99.9%</div>
+                  <div className="text-[11px] text-gray-400 mt-0.5">Self-Healing USB</div>
                 </div>
               </div>
             </div>
 
-            {/* Interactive Live Phone Rack Preview */}
-            <div id="devices" className="lg:col-span-6">
-              <div className="rounded-3xl bg-[#111118] border border-white/10 shadow-2xl overflow-hidden">
-                {/* Rack Header */}
-                <div className="px-5 py-3.5 bg-[#16161f] border-b border-white/[0.07] flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <span className="text-xs font-bold text-white tracking-wide">INTERACTIVE DEVICE CONSOLE</span>
-                  </div>
-                  <span className="text-[11px] font-mono text-indigo-300 bg-indigo-500/10 border border-indigo-500/25 px-2.5 py-0.5 rounded-full">
-                    {lastAction}
-                  </span>
-                </div>
-
-                <div className="p-5 grid sm:grid-cols-12 gap-5 items-center">
-                  {/* Left: Device Selector Rack */}
-                  <div className="sm:col-span-5 space-y-2.5">
-                    <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-400 px-1">
-                      Select Live Node
-                    </div>
-                    {DEMO_DEVICES.map((dev, idx) => {
-                      const active = idx === selectedDeviceIdx;
-                      return (
-                        <button
-                          key={dev.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedDeviceIdx(idx);
-                            setActiveApp(null);
-                            setLastAction(`Switched to ${dev.name} • ${dev.latency}`);
-                          }}
-                          className={`w-full text-left p-3 rounded-2xl border transition ${
-                            active
-                              ? 'bg-indigo-600/15 border-indigo-500/50 shadow-lg shadow-indigo-500/10'
-                              : 'bg-[#16161f]/70 border-white/[0.06] hover:border-white/20'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-bold text-white">{dev.name}</span>
-                            <span className="inline-flex items-center gap-1 text-[10px] font-mono text-emerald-400">
-                              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                              ONLINE
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-gray-400 mt-0.5 font-mono">{dev.model}</div>
-                          <div className="flex items-center gap-2 mt-2 text-[10px] text-gray-400">
-                            <span className="px-1.5 py-0.5 rounded bg-white/5">{dev.android}</span>
-                            <span className="px-1.5 py-0.5 rounded bg-white/5">{dev.fps} FPS</span>
-                            <span className="px-1.5 py-0.5 rounded bg-white/5 text-cyan-300">{dev.latency}</span>
-                          </div>
-                        </button>
-                      );
-                    })}
-
-                    <div className="p-3 rounded-2xl bg-[#16161f]/50 border border-white/[0.06] text-[11px] text-gray-400 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span>Resolution</span>
-                        <span className="font-mono text-gray-200">{activeDevice.resolution}</span>
-                      </div>
-                      <div className="flex items-center justify-between">
-                        <span>Transport</span>
-                        <span className="font-mono text-emerald-400">Direct WSS TLS</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Interactive Phone Screen */}
-                  <div className="sm:col-span-7 flex flex-col items-center">
-                    <div
-                      className={`relative rounded-[28px] border-[3px] border-[#2b2b3d] bg-[#07070b] p-2.5 shadow-2xl transition-all duration-300 ${
-                        isLandscape ? 'w-72 h-48' : 'w-56 h-[360px]'
-                      }`}
-                    >
-                      <div className={`w-full h-full rounded-[20px] bg-gradient-to-br ${activeDevice.accent} p-3 flex flex-col justify-between overflow-hidden relative`}>
-                        {/* Phone Status Bar */}
-                        <div className="flex items-center justify-between text-[10px] font-mono text-gray-200/90">
-                          <span>11:09</span>
-                          <div className="flex items-center gap-1.5">
-                            <Wifi className="h-3 w-3 text-emerald-400" />
-                            <span>5G</span>
-                            <span className="px-1 rounded bg-emerald-500/20 text-emerald-300">98%</span>
-                          </div>
-                        </div>
-
-                        {/* Interactive Screen Content */}
-                        <div className="my-auto text-center space-y-2.5">
-                          {activeApp ? (
-                            <div className="p-3 rounded-2xl bg-black/45 border border-white/10 backdrop-blur-md space-y-2">
-                              <div className="text-xs font-bold text-white">{activeApp} Active</div>
-                              <div className="text-[10px] text-gray-300">
-                                Streaming live via Vertext Digital
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => triggerPhoneAction('Home Key')}
-                                className="px-3 py-1 rounded-lg bg-indigo-600 text-[10px] font-semibold text-white"
-                              >
-                                Return Home
-                              </button>
-                            </div>
-                          ) : (
-                            <>
-                              <div>
-                                <div className="text-xs font-bold text-white">{activeDevice.screenTitle}</div>
-                                <div className="text-[10px] text-indigo-200/80">{activeDevice.screenSub}</div>
-                              </div>
-                              <div className="grid grid-cols-2 gap-2 pt-1">
-                                {activeDevice.apps.map((app) => (
-                                  <button
-                                    key={app.name}
-                                    type="button"
-                                    onClick={() => {
-                                      setActiveApp(app.name);
-                                      triggerPhoneAction(`Opened ${app.name}`);
-                                    }}
-                                    className={`py-2 px-2 rounded-xl border text-[11px] font-semibold transition hover:scale-105 ${app.color}`}
-                                  >
-                                    {app.name}
-                                  </button>
-                                ))}
-                              </div>
-                            </>
-                          )}
-                        </div>
-
-                        {/* Android Nav Bar */}
-                        <div className="flex items-center justify-around pt-1 text-gray-300/80">
-                          <button type="button" onClick={() => triggerPhoneAction('Back Key')} aria-label="Back" className="p-1 hover:text-white">
-                            <ArrowLeft className="h-3.5 w-3.5" />
-                          </button>
-                          <button type="button" onClick={() => triggerPhoneAction('Home Key')} aria-label="Home" className="p-1 hover:text-white">
-                            <Home className="h-3.5 w-3.5" />
-                          </button>
-                          <button type="button" onClick={() => triggerPhoneAction('Recents')} aria-label="Recents" className="p-1 hover:text-white">
-                            <Square className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Quick Control Strip */}
-                    <div className="mt-3 flex items-center gap-1.5 bg-[#16161f] border border-white/10 rounded-xl p-1.5">
-                      <button
-                        type="button"
-                        onClick={() => triggerPhoneAction('Rotate Screen')}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] text-gray-300 hover:text-white hover:bg-white/10 flex items-center gap-1 transition"
-                      >
-                        <RotateCw className="h-3.5 w-3.5" />
-                        <span>Rotate</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerPhoneAction('Screenshot Captured')}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] text-gray-300 hover:text-white hover:bg-white/10 flex items-center gap-1 transition"
-                      >
-                        <Camera className="h-3.5 w-3.5" />
-                        <span>Shot</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerPhoneAction('Power Wake')}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] text-gray-300 hover:text-white hover:bg-white/10 flex items-center gap-1 transition"
-                      >
-                        <Power className="h-3.5 w-3.5" />
-                        <span>Wake</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
+            {/* Interactive Real-Time US Android Phone Simulation */}
+            <div id="devices" className="lg:col-span-7">
+              <InteractivePhoneSimulator />
             </div>
           </div>
         </section>
 
         {/* Interactive Feature Tabs */}
-        <section id="features" className="py-20 border-t border-white/[0.06] bg-[#0d0d14]">
+        <section id="features" className="py-20 border-t border-white/[0.06] bg-[#0a0b12]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
             <div className="max-w-2xl space-y-3">
               <div className="text-xs font-bold uppercase tracking-widest text-indigo-400">
