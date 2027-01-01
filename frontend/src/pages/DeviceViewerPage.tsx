@@ -724,7 +724,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
         connectStream(data.streamWsUrl, data.streamToken, true);
       }
     } catch (e: any) {
-      if (e.status === 402 || e.subscriptionExpired || (e.message && e.message.includes('Subscription'))) {
+      if (
+        e.status === 402 ||
+        e.subscriptionExpired ||
+        /subscription|plan has ended|renew your plan/i.test(e.message || '')
+      ) {
         setStatus('subscription-expired');
         setErrorMessage(e.error || e.message || 'Your plan has ended and live device access is currently paused. Renew your subscription to resume immediately.');
         return;

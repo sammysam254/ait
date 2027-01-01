@@ -212,15 +212,15 @@ export const DashboardLayout: React.FC = () => {
                 <AlertTriangle className="h-5 w-5" />
               </div>
               <div className="text-xs">
-                <div className="font-bold text-white">Subscription Expired — Live Streams Locked</div>
-                <div className="text-gray-300">Your monthly plan is past due. Renew now to instantly unblock your device fleet.</div>
+                <div className="font-semibold text-white">Subscription Expired</div>
+                <div className="text-gray-300">Your plan has ended and live device access is temporarily paused. Renew to resume immediately.</div>
               </div>
             </div>
             <button
               onClick={() => navigate('/subscription')}
-              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md transition whitespace-nowrap"
+              className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-md transition whitespace-nowrap"
             >
-              Renew Plan Now
+              Renew Plan
             </button>
           </div>
         )}

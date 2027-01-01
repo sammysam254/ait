@@ -132,7 +132,10 @@ export class ApiService {
       const data = await res.json().catch(() => ({}));
 
       if (!res.ok) {
-        throw new Error(data.error || `HTTP error ${res.status}`);
+        const err: any = new Error(data.error || `HTTP error ${res.status}`);
+        err.status = res.status;
+        if (data.subscriptionExpired) err.subscriptionExpired = true;
+        throw err;
       }
 
       return data as T;
