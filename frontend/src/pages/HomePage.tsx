@@ -28,6 +28,7 @@ import {
   Film,
 } from 'lucide-react';
 import { InteractivePhoneSimulator } from '../components/InteractivePhoneSimulator';
+import { OrbitingAppsShowcase } from '../components/OrbitingAppsShowcase';
 
 const WHATSAPP_NUMBER_DISPLAY = '0706499848';
 const WHATSAPP_URL =
@@ -357,9 +358,9 @@ export const HomePage: React.FC = () => {
   const activeFeature = FEATURE_TABS.find((t) => t.id === activeFeatureId) || FEATURE_TABS[0];
 
   return (
-    <div className="min-h-screen bg-[#07080d] text-[#e8ebf4] selection:bg-indigo-500/30 selection:text-white">
+    <div className="min-h-screen bg-[#05060a] text-[#e8ebf4] selection:bg-indigo-500/30 selection:text-white">
       {/* Sticky Frosted Header */}
-      <header className="sticky top-0 z-50 bg-[#07080d]/85 backdrop-blur-xl border-b border-white/[0.06]">
+      <header className="sticky top-0 z-50 bg-[#05060a]/85 backdrop-blur-xl border-b border-white/[0.06]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           <Link to="/" className="flex items-center gap-2.5 group">
             <img
@@ -466,18 +467,10 @@ export const HomePage: React.FC = () => {
 
       <main id="main">
         {/* Hero Section */}
-        <section className="relative overflow-hidden pt-12 pb-20 lg:pt-18 lg:pb-24">
-          {/* Refined Subtle Grid & Studio Ambient Lighting */}
-          <div
-            className="pointer-events-none absolute inset-0 opacity-[0.035]"
-            style={{
-              backgroundImage:
-                'linear-gradient(to right, #ffffff 1px, transparent 1px), linear-gradient(to bottom, #ffffff 1px, transparent 1px)',
-              backgroundSize: '48px 48px',
-            }}
-          />
-          <div className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[960px] h-[480px] rounded-full bg-indigo-600/15 blur-[140px] animate-float-slow" />
-          <div className="pointer-events-none absolute top-44 right-0 w-[440px] h-[440px] rounded-full bg-cyan-500/10 blur-[130px] animate-float-delayed" />
+        <section className="relative overflow-hidden pt-12 pb-20 lg:pt-18 lg:pb-24 bg-[#05060a]">
+          {/* Smooth Studio Ambient Lighting (No Squared Grid Boxes) */}
+          <div className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[960px] h-[480px] rounded-full bg-indigo-600/12 blur-[150px] animate-float-slow" />
+          <div className="pointer-events-none absolute top-44 right-0 w-[440px] h-[440px] rounded-full bg-cyan-500/8 blur-[140px] animate-float-delayed" />
 
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 grid lg:grid-cols-12 gap-10 xl:gap-12 items-center relative">
             {/* Hero Copy */}
@@ -537,8 +530,11 @@ export const HomePage: React.FC = () => {
           </div>
         </section>
 
+        {/* 3D Moving Orbital Apps Hemisphere Showcase */}
+        <OrbitingAppsShowcase />
+
         {/* Interactive Feature Tabs */}
-        <section id="features" className="py-20 border-t border-white/[0.06] bg-[#0a0b12]">
+        <section id="features" className="py-20 border-t border-white/[0.06] bg-[#08090f]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
             <div className="max-w-2xl space-y-3">
               <div className="text-xs font-bold uppercase tracking-widest text-indigo-400">
