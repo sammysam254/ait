@@ -5,7 +5,6 @@ import {
   Shield,
   Lock,
   AlertTriangle,
-  Sparkles,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import { DeviceViewerPage } from './DeviceViewerPage';
@@ -266,14 +265,12 @@ export const PublicShareViewPage: React.FC = () => {
       <div className="min-h-screen bg-[#08090f] flex flex-col items-center justify-center p-4">
         <div className="max-w-md w-full rounded-3xl bg-[#11131e] border border-white/[0.08] p-7 sm:p-8 space-y-6 shadow-2xl">
           {showNewYearGreeting && (
-            <div className="rounded-2xl bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-emerald-500/10 border border-amber-400/25 px-4 py-3.5 text-center space-y-1">
+            <div className="rounded-2xl bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-emerald-500/10 border border-amber-400/25 px-4 py-3.5 text-center space-y-1.5">
               <div className="inline-flex items-center justify-center gap-1.5 text-amber-300 text-xs font-bold tracking-wide">
-                <Sparkles className="h-3.5 w-3.5" />
-                <span>Happy New Year!</span>
-                <Sparkles className="h-3.5 w-3.5" />
+                <span>🥂 Happy New Year! 🥂</span>
               </div>
               <p className="text-xs text-gray-200 leading-relaxed">
-                Wishing you a bright and successful year ahead. Stay focused, keep working hard, and make every effort count!
+                Wishing you a bright and prosperous year ahead. Stay focused, keep working hard, and make every effort count!
               </p>
             </div>
           )}
