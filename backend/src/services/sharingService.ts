@@ -7,7 +7,7 @@ import { inMemoryDb, DeviceShare } from '../database/supabaseClient';
 import { config } from '../config';
 
 const DEFAULT_REVOKED_MESSAGE =
-  'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
+  'This access link is no longer active. It may have been revoked or replaced by the device owner. Please request a new link to continue.';
 
 export class SharingService {
   private static tokenWatchers: Map<string, Set<Response>> = new Map();
@@ -330,7 +330,7 @@ export class SharingService {
     if (!share || share.is_revoked) {
       return {
         valid: false,
-        error: 'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.'
+        error: DEFAULT_REVOKED_MESSAGE,
       };
     }
 
@@ -340,7 +340,7 @@ export class SharingService {
     if (!subCheck.active) {
       return {
         valid: false,
-        error: 'DEVICE ACCESS SUSPENDED\n\nThe device owner\'s subscription has expired and live streaming is currently paused.\nPlease notify the device owner to renew their subscription plan.',
+        error: 'Live access to this device is currently paused. Please contact the device owner for assistance.',
       };
     }
 
@@ -369,7 +369,7 @@ export class SharingService {
     if (!share || share.is_revoked) {
       return {
         success: false,
-        error: 'ACCESS UNAVAILABLE: This device access link is invalid or has been revoked.'
+        error: 'This access link is no longer active. Please request a new link from the device owner.',
       };
     }
 
@@ -379,7 +379,7 @@ export class SharingService {
     if (!subCheck.active) {
       return {
         success: false,
-        error: 'DEVICE ACCESS SUSPENDED: The device owner\'s subscription has expired. Streaming is locked until renewed.',
+        error: 'Live access to this device is currently paused. Please contact the device owner for assistance.',
       };
     }
 

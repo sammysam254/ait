@@ -726,7 +726,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
     } catch (e: any) {
       if (e.status === 402 || e.subscriptionExpired || (e.message && e.message.includes('Subscription'))) {
         setStatus('subscription-expired');
-        setErrorMessage(e.error || e.message || 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.');
+        setErrorMessage(e.error || e.message || 'Your plan has ended and live device access is currently paused. Renew your subscription to resume immediately.');
         return;
       }
       if (retries > 0) {
@@ -1450,12 +1450,12 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             return;
           } else if (msg.type === 'subscription-expired') {
             setStatus('subscription-expired');
-            setErrorMessage(msg.message || 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.');
+            setErrorMessage(msg.message || 'Your plan has ended and live device access is currently paused. Renew your subscription to resume immediately.');
             return;
           } else if (msg.type === 'share-revoked') {
             const revokedMsg =
               msg.message ||
-              'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
+              'This access link is no longer active. It may have been revoked or replaced by the device owner. Please request a new link to continue.';
             setStatus('error');
             setErrorMessage(revokedMsg);
             if (wsRef.current) {
@@ -1571,7 +1571,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       if (event.code === 4003 || (event.code === 4002 && isPublicShare)) {
         if (isPublicShare) {
           const revokedMsg =
-            'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
+            'This access link is no longer active. It may have been revoked or replaced by the device owner. Please request a new link to continue.';
           setStatus('error');
           setErrorMessage(revokedMsg);
           onShareRevoked?.(revokedMsg);
@@ -2549,54 +2549,47 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             className={`absolute inset-0 z-10 select-none outline-none ${canControl ? 'cursor-pointer' : 'cursor-default'}`}
           />
 
-          {/* Pretty Printed Subscription Expired Overlay */}
+          {/* Clean Professional Subscription Renewal Overlay */}
           {status === 'subscription-expired' ? (
-            <div className="absolute inset-0 z-30 bg-gray-950/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-4 animate-in fade-in zoom-in-95 duration-200">
-              <div className="relative">
-                <div className="absolute -inset-1 rounded-full bg-red-500/30 blur-lg animate-pulse" />
-                <div className="relative h-16 w-16 rounded-2xl bg-red-950/80 border-2 border-red-500/50 flex items-center justify-center text-red-400 shadow-2xl">
-                  <Lock className="h-8 w-8" />
-                </div>
+            <div className="absolute inset-0 z-30 bg-[#090a12]/95 backdrop-blur-md flex flex-col items-center justify-center p-6 text-center space-y-5 animate-in fade-in zoom-in-95 duration-200">
+              <div className="h-14 w-14 rounded-2xl bg-indigo-500/10 border border-indigo-400/25 flex items-center justify-center text-indigo-300 shadow-lg">
+                <Lock className="h-6 w-6" />
               </div>
 
-              <div className="space-y-1 max-w-md">
-                <span className="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-red-500/20 text-red-400 border border-red-500/30 mb-1">
-                  Streaming Suspended
+              <div className="space-y-2 max-w-xs">
+                <span className="inline-block px-3 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-widest bg-amber-500/10 text-amber-300 border border-amber-500/25">
+                  Renewal Required
                 </span>
-                <h2 className="text-xl font-extrabold text-white tracking-tight">
-                  Subscription Plan Expired
+                <h2 className="text-lg font-bold text-white tracking-tight">
+                  Subscription Expired
                 </h2>
-                <p className="text-xs text-gray-300 leading-relaxed">
-                  {errorMessage || 'Your monthly subscription plan is past due. Live device streaming and interactive controls are locked until your subscription is renewed.'}
+                <p className="text-xs text-gray-400 leading-relaxed">
+                  Your plan has ended and live device access is temporarily paused. Renew your subscription to resume immediately.
                 </p>
               </div>
 
-              <div className="w-full max-w-sm p-3.5 rounded-xl bg-gray-900/90 border border-gray-800 text-left space-y-2 text-xs">
-                <div className="flex items-center justify-between text-gray-400">
-                  <span>Stream Status</span>
-                  <span className="font-semibold text-rose-400">Blocked by Server</span>
+              <div className="w-full max-w-xs px-4 py-3 rounded-xl bg-white/[0.03] border border-white/[0.08] text-left space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400">Access Status</span>
+                  <span className="font-medium text-amber-300">Paused</span>
                 </div>
-                <div className="flex items-center justify-between text-gray-400">
-                  <span>Plan Options</span>
-                  <span className="font-semibold text-white">Starter ($80) / Enterprise ($100)</span>
-                </div>
-                <div className="flex items-center justify-between text-gray-400">
-                  <span>In-App Payment</span>
-                  <span className="font-semibold text-emerald-400">Instant Paystack Unlock</span>
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-400">Reactivation</span>
+                  <span className="font-medium text-emerald-400">Instant upon renewal</span>
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-2.5 w-full max-w-sm pt-1">
+              <div className="flex flex-col sm:flex-row gap-2.5 w-full max-w-xs">
                 <button
                   onClick={() => navigate('/subscription')}
-                  className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white font-bold text-xs shadow-lg shadow-indigo-600/30 flex items-center justify-center gap-2 transition transform active:scale-95"
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs shadow-lg shadow-indigo-600/25 flex items-center justify-center gap-2 transition active:scale-95"
                 >
                   <CreditCard className="h-4 w-4" />
-                  <span>Renew Plan Now</span>
+                  <span>Renew Plan</span>
                 </button>
                 <a
                   href="tel:+254706499848"
-                  className="py-2.5 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 text-gray-200 border border-gray-700 font-semibold text-xs flex items-center justify-center gap-1.5 transition"
+                  className="py-2.5 px-3.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] text-gray-200 border border-white/10 font-medium text-xs flex items-center justify-center gap-1.5 transition"
                 >
                   <Phone className="h-3.5 w-3.5 text-emerald-400" />
                   <span>Support</span>

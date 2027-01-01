@@ -60,7 +60,7 @@ router.get('/:id', authenticate, (req: Request, res: Response) => {
   const subStatus = SubscriptionService.isSubscriptionActive(activeDevice.organization_id || user.organizationId);
   if (!subStatus.active && user.system_role !== 'admin') {
     return res.status(402).json({
-      error: subStatus.reason || 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.',
+      error: subStatus.reason || 'Your plan has ended and live device access is temporarily paused. Please renew your subscription to resume immediately.',
       subscriptionExpired: true,
       status: 402,
       dueDate: subStatus.dueDate,

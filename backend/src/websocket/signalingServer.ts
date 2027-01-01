@@ -118,7 +118,7 @@ export class SignalingServer {
               if (viewer.ws.readyState === WebSocket.OPEN) {
                 viewer.ws.send(JSON.stringify({
                   type: 'share-revoked',
-                  message: 'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.',
+                  message: 'This access link is no longer active. It may have been revoked or replaced by the device owner. Please request a new link to continue.',
                 }));
                 viewer.ws.close(4003, 'Share link revoked');
               }
@@ -782,7 +782,7 @@ export class SignalingServer {
         type: 'subscription-expired',
         deviceId,
         status: subCheck.status,
-        message: subCheck.reason || 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.',
+        message: subCheck.reason || 'Your plan has ended and live device access is temporarily paused. Please renew your subscription to resume immediately.',
         dueDate: subCheck.dueDate,
         renewUrl: '/subscription',
       }));

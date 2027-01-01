@@ -311,7 +311,7 @@ export class SubscriptionService {
         return {
           active: false,
           status: 'expired',
-          reason: 'Subscription Expired: Your monthly plan is due. Live streaming is suspended until renewal.',
+          reason: 'Your plan has ended and live device access is temporarily paused. Please renew your subscription to resume immediately.',
           dueDate: org.current_period_end,
           termsAccepted: true,
           plan: org.plan,
@@ -330,7 +330,7 @@ export class SubscriptionService {
     return {
       active: false,
       status: org.subscription_status || 'expired',
-      reason: 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.',
+      reason: 'Your plan has ended and live device access is temporarily paused. Please renew your subscription to resume immediately.',
       dueDate: org.current_period_end || org.trial_ends_at,
       termsAccepted: !!org.terms_accepted,
       plan: org.plan || 'starter',

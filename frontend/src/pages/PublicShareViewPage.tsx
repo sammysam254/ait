@@ -5,9 +5,47 @@ import {
   Shield,
   Lock,
   AlertTriangle,
+  Sparkles,
 } from 'lucide-react';
 import { ApiService } from '../services/api';
 import { DeviceViewerPage } from './DeviceViewerPage';
+
+function shouldShowNewYearGreeting(): boolean {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Africa/Nairobi',
+      month: 'numeric',
+      day: 'numeric',
+    }).formatToParts(new Date());
+    const month = Number(parts.find((p) => p.type === 'month')?.value || 0);
+    const day = Number(parts.find((p) => p.type === 'day')?.value || 0);
+    return month === 1 && day >= 1 && day < 15;
+  } catch {
+    const now = new Date();
+    return now.getMonth() === 0 && now.getDate() >= 1 && now.getDate() < 15;
+  }
+}
+
+function formatUnavailableCopy(raw?: string | null): { title: string; body: string } {
+  const text = (raw || '').trim();
+  const isSuspended = /suspended|subscription|currently paused/i.test(text);
+  if (isSuspended) {
+    return {
+      title: 'Temporarily Unavailable',
+      body: 'Live access to this device is currently paused. Please contact the device owner for assistance.',
+    };
+  }
+  const cleaned = text
+    .replace(/^ACCESS UNAVAILABLE[:\s-]*/i, '')
+    .replace(/^ACCESS REVOKED[:\s-]*/i, '')
+    .trim();
+  return {
+    title: 'Access Unavailable',
+    body:
+      cleaned ||
+      'This access link is no longer active. It may have been revoked or replaced by the device owner. Please request a new link to continue.',
+  };
+}
 
 export const PublicShareViewPage: React.FC = () => {
   const { token } = useParams<{ token: string }>();
@@ -32,7 +70,7 @@ export const PublicShareViewPage: React.FC = () => {
   const [directHost, setDirectHost] = useState(false);
 
   const DEFAULT_UNAVAILABLE_MSG =
-    'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
+    'This access link is no longer active. It may have been revoked or replaced by the device owner. Please request a new link to continue.';
 
   const terminateWithUnavailable = (message?: string) => {
     setSessionToken(null);
@@ -151,9 +189,7 @@ export const PublicShareViewPage: React.FC = () => {
       }
     } catch (e: any) {
       setTokenValid(false);
-      setUnavailableError(
-        'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.'
-      );
+      setUnavailableError(DEFAULT_UNAVAILABLE_MSG);
     } finally {
       setLoading(false);
     }
@@ -200,19 +236,24 @@ export const PublicShareViewPage: React.FC = () => {
 
   // 2. Unavailable / Expired / Revoked Error Screen
   if (!tokenValid) {
+    const notice = formatUnavailableCopy(unavailableError);
     return (
-      <div className="min-h-screen bg-gray-950 flex flex-col items-center justify-center p-4">
-        <div className="max-w-md w-full rounded-3xl bg-gray-900 border border-red-900/40 p-8 text-center space-y-4 shadow-2xl">
-          <div className="h-14 w-14 rounded-2xl bg-red-500/10 text-red-400 flex items-center justify-center mx-auto border border-red-500/20">
-            <Shield className="h-7 w-7" />
+      <div className="min-h-screen bg-[#08090f] flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-3xl bg-[#11131e] border border-white/[0.08] p-8 text-center space-y-5 shadow-2xl">
+          <div className="h-14 w-14 rounded-2xl bg-rose-500/10 text-rose-300 flex items-center justify-center mx-auto border border-rose-500/20">
+            <Shield className="h-6 w-6" />
           </div>
-          <h2 className="text-xl font-extrabold text-white tracking-tight">ACCESS UNAVAILABLE</h2>
-          <div className="text-xs text-gray-300 leading-relaxed whitespace-pre-line bg-gray-950/80 p-4 rounded-2xl border border-gray-800">
-            {unavailableError || 'This device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.'}
+          <div className="space-y-2">
+            <h2 className="text-xl font-bold text-white tracking-tight">{notice.title}</h2>
+            <p className="text-sm text-gray-400 leading-relaxed whitespace-pre-line">
+              {notice.body}
+            </p>
           </div>
-          <p className="text-[11px] text-gray-500">
-            Protected by Vertext Digital Device Security
-          </p>
+          <div className="pt-2 border-t border-white/[0.06]">
+            <p className="text-[11px] text-gray-500 font-medium">
+              Vertext Digital Security
+            </p>
+          </div>
         </div>
       </div>
     );
@@ -220,23 +261,37 @@ export const PublicShareViewPage: React.FC = () => {
 
   // 3. PIN Verification Screen (Prior to streaming)
   if (!sessionToken || !deviceId) {
+    const showNewYearGreeting = shouldShowNewYearGreeting();
     return (
-      <div className="min-h-screen bg-gray-950 flex flex-col items-center justify-center p-4">
-        <div className="max-w-md w-full rounded-3xl bg-gray-900 border border-gray-800 p-8 space-y-6 shadow-2xl">
+      <div className="min-h-screen bg-[#08090f] flex flex-col items-center justify-center p-4">
+        <div className="max-w-md w-full rounded-3xl bg-[#11131e] border border-white/[0.08] p-7 sm:p-8 space-y-6 shadow-2xl">
+          {showNewYearGreeting && (
+            <div className="rounded-2xl bg-gradient-to-r from-amber-500/10 via-indigo-500/10 to-emerald-500/10 border border-amber-400/25 px-4 py-3.5 text-center space-y-1">
+              <div className="inline-flex items-center justify-center gap-1.5 text-amber-300 text-xs font-bold tracking-wide">
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>Happy New Year!</span>
+                <Sparkles className="h-3.5 w-3.5" />
+              </div>
+              <p className="text-xs text-gray-200 leading-relaxed">
+                Wishing you a bright and successful year ahead. Stay focused, keep working hard, and make every effort count!
+              </p>
+            </div>
+          )}
+
           <div className="text-center space-y-2">
-            <div className="h-12 w-12 rounded-2xl bg-indigo-500/20 text-indigo-400 flex items-center justify-center mx-auto border border-indigo-500/30">
-              <Lock className="h-6 w-6" />
+            <div className="h-12 w-12 rounded-2xl bg-indigo-500/15 text-indigo-400 flex items-center justify-center mx-auto border border-indigo-500/25">
+              <Lock className="h-5 w-5" />
             </div>
             <h2 className="text-xl font-bold text-white tracking-tight">Protected Device Access</h2>
             <div className="text-xs text-gray-400 space-y-1">
-              <div>{shareInfo?.deviceName || 'Remote Android Device'}</div>
+              <div className="font-medium text-gray-300">{shareInfo?.deviceName || 'Remote Android Device'}</div>
               {shareInfo?.adbSerial && (
                 <div className="font-mono text-emerald-400 font-bold text-[11px] select-all bg-emerald-950/40 px-2 py-0.5 rounded border border-emerald-500/30 inline-block">
                   SN: {shareInfo.adbSerial}
                 </div>
               )}
-              <div className="text-[11px] text-gray-500 pt-1">
-                Enter the security PIN provided by the device owner to open the remote Android stream.
+              <div className="text-xs text-gray-500 pt-1">
+                Enter your access PIN to connect to this device.
               </div>
             </div>
           </div>
