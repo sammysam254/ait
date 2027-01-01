@@ -123,6 +123,19 @@ router.get('/public/:token', (req: Request, res: Response) => {
   return res.json(result);
 });
 
+// GET /api/sharing/public/:token/watch - Real-time SSE stream for instant (<1s) revocation notifications
+router.get('/public/:token/watch', (req: Request, res: Response) => {
+  const { token } = req.params;
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  if (typeof (res as any).flushHeaders === 'function') {
+    (res as any).flushHeaders();
+  }
+  SharingService.subscribeTokenWatcher(token, res);
+});
+
 // POST /api/sharing/public/:token/verify-pin - Verify PIN and gain session token
 router.post('/public/:token/verify-pin', async (req: Request, res: Response) => {
   const { token } = req.params;
@@ -155,7 +168,7 @@ router.post('/public/:token/verify-pin', async (req: Request, res: Response) => 
   const sharedAgent = sharedDevice ? inMemoryDb.agents.get(sharedDevice.agent_id) : undefined;
   const directHost = !!(sharedDevice && sharedAgent && isDirectStreamFresh(sharedAgent));
   const streamWsUrl = directHost
-    ? createDirectStreamUrl(sharedAgent!, sharedDevice!.id, sharedDevice!.adb_serial, !!result.allowControl)
+    ? createDirectStreamUrl(sharedAgent!, sharedDevice!.id, sharedDevice!.adb_serial, !!result.allowControl, 86400, result.shareId)
     : null;
 
   if (!streamWsUrl) {

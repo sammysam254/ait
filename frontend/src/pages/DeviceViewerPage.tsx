@@ -50,6 +50,7 @@ export interface DeviceViewerPageProps {
   shareStreamWsUrl?: string;
   shareFallbackWsUrl?: string;
   shareDirectHost?: boolean;
+  onShareRevoked?: (message: string) => void;
 }
 
 // Single-pass Annex-B H.264 header parser (scans only NAL headers up to first VCL slice — 100x faster than scanning full frame payload!)
@@ -226,6 +227,7 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
   shareStreamWsUrl,
   shareFallbackWsUrl,
   shareDirectHost,
+  onShareRevoked,
 }) => {
   const isPublicShare = !!shareSessionToken && !!shareDeviceId;
   const { id } = useParams<{ id: string }>();
@@ -1451,11 +1453,18 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
             setErrorMessage(msg.message || 'Subscription Expired - Streaming Suspended. Your monthly plan is due. Please renew your subscription to unblock live remote device streams.');
             return;
           } else if (msg.type === 'share-revoked') {
+            const revokedMsg =
+              msg.message ||
+              'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
             setStatus('error');
-            setErrorMessage(msg.message || 'ACCESS UNAVAILABLE\n\nThis device access link has been revoked.\nThe device owner generated a new sharing link.\nPlease request the updated link from the device owner.');
+            setErrorMessage(revokedMsg);
             if (wsRef.current) {
-              try { wsRef.current.close(4003, 'Share revoked'); } catch (e) { }
+              try { wsRef.current.onclose = null; wsRef.current.close(4003, 'Share revoked'); } catch (e) { }
             }
+            if (ctrlWsRef.current) {
+              try { ctrlWsRef.current.onclose = null; ctrlWsRef.current.close(4003, 'Share revoked'); } catch (e) { }
+            }
+            onShareRevoked?.(revokedMsg);
             return;
           } else if (msg.type === 'connection-established') {
             setStatus('connected');
@@ -1561,8 +1570,11 @@ export const DeviceViewerPage: React.FC<DeviceViewerPageProps> = ({
       console.warn(`[Viewer] Host-Direct WebSocket disconnected (code: ${event.code}). Reconnecting strictly via Host Direct...`);
       if (event.code === 4003 || (event.code === 4002 && isPublicShare)) {
         if (isPublicShare) {
+          const revokedMsg =
+            'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
           setStatus('error');
-          setErrorMessage('ACCESS UNAVAILABLE\n\nThis device access link has been revoked or expired.\nThe device owner generated a new sharing link.\nPlease request the updated link from the device owner.');
+          setErrorMessage(revokedMsg);
+          onShareRevoked?.(revokedMsg);
           return;
         }
       }

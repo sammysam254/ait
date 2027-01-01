@@ -32,15 +32,19 @@ export function createDirectStreamUrl(
   deviceId: string,
   serial: string,
   canControl: boolean,
-  ttlSeconds = 86400
+  ttlSeconds = 86400,
+  shareId?: string
 ): string {
   const key = ensureAgentDirectStreamKey(agent);
-  const payload = {
+  const payload: Record<string, any> = {
     d: deviceId,
     s: serial,
     c: canControl ? 1 : 0,
     e: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
+  if (shareId) {
+    payload.sh = shareId;
+  }
   const payloadB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
   const sig = crypto.createHmac('sha256', key).update(payloadB64).digest('base64url');
   const directToken = `${payloadB64}.${sig}`;

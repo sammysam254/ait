@@ -2,10 +2,83 @@ import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { Response } from 'express';
 import { inMemoryDb, DeviceShare } from '../database/supabaseClient';
 import { config } from '../config';
 
+const DEFAULT_REVOKED_MESSAGE =
+  'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
+
 export class SharingService {
+  private static tokenWatchers: Map<string, Set<Response>> = new Map();
+
+  /**
+   * Subscribe an SSE viewer response to instant (<1s) revocation pushes for a share token.
+   */
+  static subscribeTokenWatcher(token: string, res: Response): void {
+    const check = this.inspectShareToken(token);
+    if (!check.valid) {
+      try {
+        res.write(`event: revoked\ndata: ${JSON.stringify({ message: check.error || DEFAULT_REVOKED_MESSAGE })}\n\n`);
+        res.end();
+      } catch (e) {}
+      return;
+    }
+
+    let set = this.tokenWatchers.get(token);
+    if (!set) {
+      set = new Set();
+      this.tokenWatchers.set(token, set);
+    }
+    set.add(res);
+
+    try {
+      res.write(`event: active\ndata: ${JSON.stringify({ valid: true })}\n\n`);
+    } catch (e) {}
+
+    // Keep SSE connection alive across Cloudflare/Caddy proxies
+    const keepalive = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch (e) {
+        clearInterval(keepalive);
+      }
+    }, 20000);
+
+    res.on('close', () => {
+      clearInterval(keepalive);
+      const currentSet = this.tokenWatchers.get(token);
+      if (currentSet) {
+        currentSet.delete(res);
+        if (currentSet.size === 0) {
+          this.tokenWatchers.delete(token);
+        }
+      }
+    });
+  }
+
+  /**
+   * Immediately push a revocation (or PIN rotation) event to all open browsers watching these share tokens.
+   */
+  static notifyTokensEvent(tokens: string[], eventName: 'revoked' | 'pin-rotated', message: string): void {
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify({ message })}\n\n`;
+    for (const token of tokens) {
+      if (!token) continue;
+      const watchers = this.tokenWatchers.get(token);
+      if (!watchers || watchers.size === 0) continue;
+      for (const res of Array.from(watchers)) {
+        try {
+          res.write(payload);
+          if (eventName === 'revoked') {
+            res.end();
+          }
+        } catch (e) {}
+      }
+      if (eventName === 'revoked') {
+        this.tokenWatchers.delete(token);
+      }
+    }
+  }
   /**
    * Generates a 6-digit random numeric PIN
    */
@@ -42,12 +115,14 @@ export class SharingService {
 
     // 1. IMMEDIATELY REVOKE all existing active share links for this device
     const revokedShareIds: string[] = [];
+    const revokedTokens: string[] = [];
     for (const [id, share] of inMemoryDb.deviceShares.entries()) {
       const matchesDevice = share.device_id === resolvedDeviceId || share.device_id === deviceId || (serial && share.device_id === serial);
       if (matchesDevice && !share.is_revoked) {
         share.is_revoked = true;
         share.updated_at = new Date().toISOString();
         revokedShareIds.push(id);
+        if (share.share_token) revokedTokens.push(share.share_token);
 
         inMemoryDb.auditLogs.unshift({
           id: uuidv4(),
@@ -62,7 +137,10 @@ export class SharingService {
       }
     }
 
-    // 2. Immediately disconnect any live viewer WebSocket sessions using the old links
+    // 2. Immediately push ACCESS UNAVAILABLE to all open browser tabs & terminate active streams (<1s)
+    if (revokedTokens.length > 0) {
+      this.notifyTokensEvent(revokedTokens, 'revoked', DEFAULT_REVOKED_MESSAGE);
+    }
     if (revokedShareIds.length > 0) {
       try {
         const { SignalingServer } = require('../websocket/signalingServer');
@@ -146,6 +224,17 @@ export class SharingService {
     share.locked_until = undefined;
     share.updated_at = new Date().toISOString();
 
+    // Immediately terminate active sessions authenticated with the previous PIN
+    this.notifyTokensEvent(
+      [share.share_token],
+      'pin-rotated',
+      'The device owner rotated the security PIN. Please enter the updated PIN to continue.'
+    );
+    try {
+      const { SignalingServer } = require('../websocket/signalingServer');
+      SignalingServer.disconnectRevokedShares([shareId], [share.device_id]);
+    } catch (e) {}
+
     // Audit log
     inMemoryDb.auditLogs.unshift({
       id: uuidv4(),
@@ -169,13 +258,15 @@ export class SharingService {
     const share = inMemoryDb.deviceShares.get(shareId);
     if (!share || share.organization_id !== organizationId) return null;
 
+    const oldToken = share.share_token;
     share.share_token = this.generateShareToken();
     share.current_uses = 0;
     share.failed_attempts = 0;
     share.locked_until = undefined;
     share.updated_at = new Date().toISOString();
 
-    // Disconnect active viewers using the old token URL
+    // Immediately terminate open browser tabs and active viewers using the old token URL
+    this.notifyTokensEvent([oldToken], 'revoked', DEFAULT_REVOKED_MESSAGE);
     try {
       const { SignalingServer } = require('../websocket/signalingServer');
       SignalingServer.disconnectRevokedShares([shareId], [share.device_id]);
@@ -207,7 +298,8 @@ export class SharingService {
     share.is_revoked = true;
     share.updated_at = new Date().toISOString();
 
-    // Disconnect active viewers immediately
+    // Immediately push ACCESS UNAVAILABLE to all open browser tabs & terminate active streams (<1s)
+    this.notifyTokensEvent([share.share_token], 'revoked', DEFAULT_REVOKED_MESSAGE);
     try {
       const { SignalingServer } = require('../websocket/signalingServer');
       SignalingServer.disconnectRevokedShares([shareId], [share.device_id]);
@@ -270,7 +362,7 @@ export class SharingService {
     token: string,
     candidatePin: string,
     clientIp = 'unknown'
-  ): Promise<{ success: boolean; sessionToken?: string; deviceId?: string; allowControl?: boolean; error?: string }> {
+  ): Promise<{ success: boolean; sessionToken?: string; shareId?: string; deviceId?: string; allowControl?: boolean; error?: string }> {
     const share = Array.from(inMemoryDb.deviceShares.values()).find(s => s.share_token === token);
 
     // Standardized generic response to prevent token enumeration
@@ -348,6 +440,7 @@ export class SharingService {
     return {
       success: true,
       sessionToken,
+      shareId: share.id,
       deviceId: share.device_id,
       allowControl: share.allow_control,
     };

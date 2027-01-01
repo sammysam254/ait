@@ -31,10 +31,111 @@ export const PublicShareViewPage: React.FC = () => {
   const [fallbackStreamWsUrl, setFallbackStreamWsUrl] = useState<string | undefined>(undefined);
   const [directHost, setDirectHost] = useState(false);
 
+  const DEFAULT_UNAVAILABLE_MSG =
+    'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.';
+
+  const terminateWithUnavailable = (message?: string) => {
+    setSessionToken(null);
+    setDeviceId(null);
+    setStreamWsUrl(undefined);
+    setFallbackStreamWsUrl(undefined);
+    setDirectHost(false);
+    setTokenValid(false);
+    setUnavailableError(message || DEFAULT_UNAVAILABLE_MSG);
+    setLoading(false);
+  };
+
   useEffect(() => {
-    if (token) {
-      inspectToken();
-    }
+    if (!token) return;
+    inspectToken();
+
+    // Real-time SSE watcher: terminates live stream & shows ACCESS UNAVAILABLE within <1s of revocation or new link generation
+    let es: EventSource | null = null;
+    let closed = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const verifyNow = async () => {
+      try {
+        const data = await ApiService.inspectPublicShare(token);
+        if (!closed && !data.valid) {
+          terminateWithUnavailable(data.error);
+        }
+      } catch {
+        if (!closed) {
+          terminateWithUnavailable();
+        }
+      }
+    };
+
+    const openWatcher = () => {
+      if (closed) return;
+      try {
+        const watchUrl = `${ApiService.getActiveApiBase()}/sharing/public/${encodeURIComponent(token)}/watch`;
+        es = new EventSource(watchUrl);
+
+        es.addEventListener('revoked', (ev: MessageEvent) => {
+          let msg = DEFAULT_UNAVAILABLE_MSG;
+          try {
+            const parsed = JSON.parse(ev.data || '{}');
+            if (parsed.message) msg = parsed.message;
+          } catch {}
+          if (es) {
+            try { es.close(); } catch {}
+            es = null;
+          }
+          closed = true;
+          terminateWithUnavailable(msg);
+        });
+
+        es.addEventListener('pin-rotated', (ev: MessageEvent) => {
+          let msg = 'The device owner rotated the security PIN. Please enter the updated PIN to continue.';
+          try {
+            const parsed = JSON.parse(ev.data || '{}');
+            if (parsed.message) msg = parsed.message;
+          } catch {}
+          setSessionToken(null);
+          setDeviceId(null);
+          setStreamWsUrl(undefined);
+          setFallbackStreamWsUrl(undefined);
+          setPin('');
+          setPinError(msg);
+        });
+
+        es.onerror = () => {
+          if (es) {
+            try { es.close(); } catch {}
+            es = null;
+          }
+          if (!closed) {
+            verifyNow();
+            if (!reconnectTimer) {
+              reconnectTimer = setTimeout(() => {
+                reconnectTimer = null;
+                openWatcher();
+              }, 2000);
+            }
+          }
+        };
+      } catch {}
+    };
+
+    openWatcher();
+
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible' && !closed) {
+        verifyNow();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      closed = true;
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (es) {
+        try { es.close(); } catch {}
+      }
+    };
   }, [token]);
 
   const inspectToken = async () => {
@@ -190,6 +291,7 @@ export const PublicShareViewPage: React.FC = () => {
       shareStreamWsUrl={streamWsUrl}
       shareFallbackWsUrl={fallbackStreamWsUrl}
       shareDirectHost={directHost}
+      onShareRevoked={(msg) => terminateWithUnavailable(msg)}
     />
   );
 };

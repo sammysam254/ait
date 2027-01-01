@@ -1801,6 +1801,11 @@ function connectWebSocket() {
 
 async function handleMessage(msg) {
   switch (msg.type) {
+    case 'revoke-shares': {
+      disconnectDirectRevokedShares(msg.shareIds);
+      break;
+    }
+
     case 'start-stream':
     case 'request-stream': {
       const { deviceId, serial } = msg;
@@ -2821,6 +2826,45 @@ let directStreamKey = '';
 const directViewers = new Map();       // serial -> Set<WebSocket> (video+control)
 const directCtrlViewers = new Map();   // serial -> Set<WebSocket> (ctrl-only)
 const directAudioEnabled = new Map();  // serial -> Set<WebSocket>
+const revokedDirectShareIds = new Set();
+
+function disconnectDirectRevokedShares(shareIds) {
+  if (!Array.isArray(shareIds) || shareIds.length === 0) return;
+  const targets = new Set(shareIds.filter(Boolean));
+  if (targets.size === 0) return;
+
+  for (const sid of targets) {
+    revokedDirectShareIds.add(sid);
+    if (revokedDirectShareIds.size > 2000) {
+      const oldest = revokedDirectShareIds.values().next().value;
+      if (oldest) revokedDirectShareIds.delete(oldest);
+    }
+  }
+
+  const revokeMsg = JSON.stringify({
+    type: 'share-revoked',
+    message: 'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.',
+  });
+
+  const killMatching = (mapRef) => {
+    for (const viewers of mapRef.values()) {
+      for (const clientWs of Array.from(viewers)) {
+        if (clientWs._shareId && targets.has(clientWs._shareId)) {
+          try {
+            if (clientWs.readyState === 1) {
+              clientWs.send(revokeMsg);
+              clientWs.close(4003, 'Share link revoked');
+            }
+          } catch (e) {}
+          removeDirectViewer(clientWs);
+        }
+      }
+    }
+  };
+
+  killMatching(directViewers);
+  killMatching(directCtrlViewers);
+}
 
 function hasAnyDirectViewers() {
   for (const set of directViewers.values()) {
@@ -2903,10 +2947,12 @@ function verifyDirectToken(token) {
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
     const payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
     if (!payload || !payload.e || payload.e < Math.floor(Date.now() / 1000)) return null;
+    if (payload.sh && revokedDirectShareIds.has(payload.sh)) return null;
     return {
       deviceId: payload.d || '',
       serial: payload.s || '',
       canControl: !!payload.c,
+      shareId: payload.sh || '',
     };
   } catch (e) {
     return null;
@@ -3092,6 +3138,7 @@ function startDirectStreamServer() {
       clientWs._serial = targetSerial;
       clientWs._deviceId = deviceId;
       clientWs._canControl = verified.canControl;
+      clientWs._shareId = verified.shareId || '';
       clientWs._isCtrl = channel === 'ctrl';
       clientWs._awaitingKeyframe = false;
 

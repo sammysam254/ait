@@ -88,21 +88,37 @@ export class SignalingServer {
 
   /**
    * Immediately disconnects all active viewers connected using revoked share IDs
+   * (both cloud signaling viewers AND Host-Direct viewers via connected Windows Agents)
    */
   public static disconnectRevokedShares(revokedShareIds: string[], deviceIdentifiers: string[]) {
     if (!SignalingServer.instance || !revokedShareIds.length) return;
     const targetShareIds = new Set(revokedShareIds);
+    const targetAgentIds = new Set<string>();
+    const targetOrgIds = new Set<string>();
+
+    for (const shareId of revokedShareIds) {
+      const share = inMemoryDb.deviceShares.get(shareId);
+      if (share?.organization_id) targetOrgIds.add(share.organization_id);
+    }
+
     for (const devId of deviceIdentifiers) {
       if (!devId) continue;
+      const dev =
+        inMemoryDb.devices.get(devId) ||
+        Array.from(inMemoryDb.devices.values()).find((d) => d.adb_serial === devId);
+      if (dev?.agent_id) targetAgentIds.add(dev.agent_id);
+      if (dev?.organization_id) targetOrgIds.add(dev.organization_id);
+
       const room = SignalingServer.instance.deviceRooms.get(devId);
       if (room) {
+        if (room.agent?.agentId) targetAgentIds.add(room.agent.agentId);
         for (const viewer of Array.from(room.viewers)) {
           if (viewer.role === 'share_viewer' && viewer.shareId && targetShareIds.has(viewer.shareId)) {
             try {
               if (viewer.ws.readyState === WebSocket.OPEN) {
                 viewer.ws.send(JSON.stringify({
                   type: 'share-revoked',
-                  message: 'ACCESS REVOKED: A new share link was generated for this device. This access session has been terminated.',
+                  message: 'ACCESS UNAVAILABLE\n\nThis device access link is no longer active.\nThe owner may have revoked or renewed this sharing session.\nPlease request a new access link from the device owner.',
                 }));
                 viewer.ws.close(4003, 'Share link revoked');
               }
@@ -111,6 +127,24 @@ export class SignalingServer {
           }
         }
       }
+    }
+
+    // Also push instant Host-Direct kill command to matching connected Windows Host Agents
+    const revokePayload = JSON.stringify({
+      type: 'revoke-shares',
+      shareIds: revokedShareIds,
+      deviceIds: deviceIdentifiers.filter(Boolean),
+    });
+    for (const agent of Array.from(SignalingServer.instance.connectedAgents)) {
+      const matchesAgent =
+        (agent.agentId && targetAgentIds.has(agent.agentId)) ||
+        (agent.organizationId && targetOrgIds.has(agent.organizationId));
+      if (!matchesAgent) continue;
+      try {
+        if (agent.ws.readyState === WebSocket.OPEN) {
+          agent.ws.send(revokePayload);
+        }
+      } catch (e) {}
     }
   }
 
